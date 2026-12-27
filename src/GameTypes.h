@@ -37,7 +37,7 @@ constexpr uint32_t MAX_PARTICLES = 2048;
 constexpr uint32_t MAX_LIGHTNING_VERTS = 1024;
 constexpr uint32_t MAX_FIRE_FLAMES = 64;
 constexpr uint32_t SHADOW_MAP_SIZE = 2048;
-constexpr uint32_t POINT_SHADOW_SIZE = 512;
+constexpr uint32_t POINT_SHADOW_SIZE = 256;
 constexpr uint32_t BLOOM_MIP_COUNT = 5;
 
 constexpr float BPM_BASE = 70.0f;

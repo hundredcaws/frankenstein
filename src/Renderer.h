@@ -78,6 +78,13 @@ private:
     fk::InputState pendingInput;
     bool uiInitialized = false;
     fk::QualityLevel quality = fk::QualityLevel::Ultra;
+    VkFormat shadowDepthFormat = VK_FORMAT_D32_SFLOAT;
+    bool roomHasPuddle = false;
+    int lastPointShadowRoom = -1;
+    bool lastPointShadowHasLamp = false;
+    bool pointShadowStaticReady = false;
+    uint32_t pointShadowFaceCursor = 0;
+
     float fpsSmooth = 60.0f;
 
     // Smoothed Bride visual rig state (eliminates jerky snapping!)
@@ -88,6 +95,13 @@ private:
     float rigBodyTwist = 0.0f;
     float rigBodyY = 0.0f;
     float rigDressScaleY = 1.0f;
+    float rigBodyRoll = 0.0f;
+    float rigHeadYaw = 0.0f;
+    float rigHeadPitch = 0.0f;
+    float rigLampPitch = 0.0f;
+    float rigLampRoll = 0.0f;
+    float rigDressLag = 0.0f;
+    float rigHairLag = 0.0f;
 
     std::array<fk::GPUMesh, fk::MESH_COUNT> meshes{};
     fk::TextureArrayGPU albedoArray{};

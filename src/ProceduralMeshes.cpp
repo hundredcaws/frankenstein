@@ -523,13 +523,13 @@ ProceduralMeshSet generateProceduralMeshes() {
     { MeshData& m = set.meshes[MESH_ORGAN_LUNGS];   appendSphere(m, {-0.10f,0.34f,0}, {0.09f,0.18f,0.10f}, 8, 10); appendSphere(m, {0.10f,0.34f,0}, {0.09f,0.18f,0.10f}, 8, 10); appendCylinder(m, {0,0.44f,0}, 0.035f, 0.035f, 0.16f, 6); }
     { MeshData& m = set.meshes[MESH_ORGAN_KIDNEYS]; appendSphere(m, {-0.10f,0.34f,0}, {0.08f,0.13f,0.07f}, 8, 10); appendSphere(m, {0.10f,0.36f,0}, {0.08f,0.13f,0.07f}, 8, 10); }
     { MeshData& m = set.meshes[MESH_ORGAN_LIVER];   appendSphere(m, {0.02f,0.34f,0}, {0.17f,0.11f,0.11f}, 8, 10); appendSphere(m, {-0.10f,0.38f,0.02f}, {0.10f,0.08f,0.09f}, 8, 10); }
-    {
+   {
         MeshData& m = set.meshes[MESH_KEY];
-        appendTorus(m, {0,0,0}, 0.14f, 0.038f, 18, 8, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.24f,0.36f,0}), PI * 0.5f, {1,0,0}));
-        appendCylinder(m, {0,0,0}, 0.056f, 0.056f, 0.07f, 10, true, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.11f,0.36f,0}), -PI * 0.5f, {0,0,1}));
-        appendCylinder(m, {0,0,0}, 0.032f, 0.030f, 0.52f, 10, true, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.10f,0.36f,0}), -PI * 0.5f, {0,0,1}));
-        appendBox(m, {0.26f,0.275f,0}, {0.065f,0.18f,0.048f}); appendBox(m, {0.36f,0.295f,0}, {0.058f,0.14f,0.048f});
-        appendBox(m, {0.31f,0.315f,0}, {0.060f,0.06f,0.044f}); appendSphere(m, {0.43f,0.36f,0}, {0.046f,0.046f,0.046f}, 8, 10);
+        appendTorus(m, {0,0,0}, 0.14f, 0.040f, 18, 8, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.24f,0.0f,0}), PI * 0.5f, {1,0,0}));
+        appendCylinder(m, {0,0,0}, 0.060f, 0.060f, 0.08f, 10, true, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.11f,0.0f,0}), -PI * 0.5f, {0,0,1}));
+        appendCylinder(m, {0,0,0}, 0.040f, 0.038f, 0.52f, 10, true, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.10f,0.0f,0}), -PI * 0.5f, {0,0,1}));
+        appendBox(m, {0.26f,-0.085f,0}, {0.068f,0.18f,0.052f}); appendBox(m, {0.36f,-0.065f,0}, {0.062f,0.14f,0.052f});
+        appendBox(m, {0.31f,-0.045f,0}, {0.062f,0.065f,0.048f}); appendSphere(m, {0.43f,0.0f,0}, {0.048f,0.048f,0.048f}, 8, 10);
     }
     { MeshData& m = set.meshes[MESH_SPADE]; appendCylinder(m, {0,0.14f,0}, 0.028f, 0.028f, 0.72f, 8); appendBox(m, {0,0.87f,0}, {0.20f,0.048f,0.048f}); appendBox(m, {0,0.04f,0}, {0.24f,0.26f,0.038f}); }
     {
