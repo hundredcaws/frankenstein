@@ -41,6 +41,13 @@ struct GameState {
     float playerYaw = 0.0f;
     float playerWalkPhase = 0.0f;
     bool playerMoving = false;
+    glm::vec3 playerVel{0.0f};
+    float targetYaw = 3.14f;
+    float walkWeight = 0.0f;
+    float moveLean = 0.0f;
+    float turnRate = 0.0f;
+    float breathPhase = 0.0f;
+    glm::vec3 lampWorldPos{0.0f};
     float playerJumpY = 0.0f;
     float playerJumpVel = 0.0f;
     bool playerGrounded = true;
