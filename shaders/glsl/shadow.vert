@@ -34,10 +34,39 @@ layout(push_constant) uniform ObjPC {
     vec4 baseColor;
     vec4 emissiveLayer;
     vec4 matParams;
-    vec4 extra;
+    vec4 extra; // x=pomScale, y=rimStrength, z=mode/weight, w=swayAmp
 } pc;
 
+vec3 applyClothSway(vec3 p, int flags, float t) {
+    float amp = pc.extra.w;
+    if (amp <= 0.0001) return p;
+
+    if ((flags & 1) != 0) {
+        float gSpd = clamp(pc.extra.z, 0.0, 1.0);
+        float shroud = pow(clamp(1.0 - (p.y - 0.15) / 1.35, 0.0, 1.0), 1.3);
+        float m = 0.15 + 0.85 * shroud;
+        p.x += sin(t * 2.8 + p.z * 3.8 + p.y * 2.6) * amp * m;
+        p.z += cos(t * 2.3 + p.x * 3.6 + p.y * 2.2) * amp * 0.75 * m - gSpd * amp * 1.1 * shroud;
+    } else if (pc.extra.z < -0.5) {
+        float ww = clamp(-pc.extra.z - 1.0, 0.0, 1.0);
+        float tip = clamp((p.y - 1.64) / 0.36, 0.0, 1.0);
+        tip *= tip;
+        p.x += sin(t * (3.4 + 2.4 * ww) + p.z * 6.5) * amp * (0.45 + 0.65 * ww) * tip;
+        p.z += (cos(t * 2.9 + p.x * 6.0) * 0.35 - ww * 0.95) * amp * tip;
+    } else {
+        float ww = clamp(pc.extra.z, 0.0, 1.0);
+        float hem = clamp(1.0 - p.y / 0.92, 0.0, 1.0);
+        hem *= hem;
+        p.x += sin(p.z * 6.0 + t * (3.2 + 3.0 * ww)) * amp * (0.45 + 0.85 * ww) * hem;
+        p.y += (0.5 + 0.5 * cos(p.x * 7.5 + p.z * 7.5 + t * 4.5)) * amp * 0.28 * hem;
+        p.z += (cos(p.x * 5.2 + t * 3.6) * 0.45 - ww * 1.15) * amp * hem;
+    }
+    return p;
+}
+
 void main() {
-    vec4 wp = pc.model * vec4(inPos, 1.0);
+    int flags = int(pc.matParams.w + 0.5);
+    vec3 pos = applyClothSway(inPos, flags, ubo.camPosTime.w);
+    vec4 wp = pc.model * vec4(pos, 1.0);
     gl_Position = ubo.lightViewProj * wp;
 }

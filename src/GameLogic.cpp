@@ -163,6 +163,7 @@ void GameLogic::init(GameState& s) {
     s.stepCount = 0; s.prisonersFreed = 0; s.toastTimer = 0.0f; s.toastText.clear(); s.actionPrompt.clear();
     s.playerAnim = PlayerAnim::Idle; s.playerAnimTimer = 0.0f; s.playerAnimDuration = 0.50f;
     s.playerJumpY = s.playerJumpVel = s.playerBaseY = 0.0f; s.playerGrounded = true; s.landSquashTimer = 0.0f;
+    s.playerVel = {0.0f, 0.0f, 0.0f}; s.walkWeight = 0.0f; s.moveLean = 0.0f; s.turnRate = 0.0f; s.breathPhase = 0.0f;
     s.swingImpactDone = false; s.combatReady = false; s.bashTargetIdx = -1; s.digTargetPropIdx = -1;
     s.cameraShakeTimer = s.cameraShakeAmp = s.bonkTimer = s.slashTimer = 0.0f; s.bonkText.clear();
     s.transitionState = 0; s.roomTransitionFade = 0.0f; s.pendingRoomId = -1; s.roomSlideOffset = {0.0f, 0.0f};
@@ -171,6 +172,8 @@ void GameLogic::init(GameState& s) {
 
     enterRoom(s, WorldData::roomId(1, 5), {-0.6f, 0.0f, 1.8f});
     s.playerYaw = 3.14f;
+    s.targetYaw = 3.14f;
+    s.lampWorldPos = s.playerPos + glm::vec3(0.0f, 1.32f, 0.0f);
     updateObjective(s);
 }
 
@@ -191,19 +194,22 @@ void GameLogic::enterRoom(GameState& s, int roomId, glm::vec3 spawnPos) {
     s.currentRoom = roomId; s.visited[roomId] = true;
     s.playerPos = spawnPos; s.safeCheckpoint = spawnPos;
     s.playerJumpY = s.playerJumpVel = 0.0f; s.playerGrounded = true;
+    s.playerVel = {0.0f, 0.0f, 0.0f}; s.walkWeight = 0.0f; s.moveLean = 0.0f; s.turnRate = 0.0f;
+    s.targetYaw = s.playerYaw;
     const RoomData& r = s.world.getRoom(roomId);
     s.playerBaseY = spiralStairHeight(r, spawnPos);
+    s.lampWorldPos = spawnPos + glm::vec3(0.0f, 1.32f + s.playerBaseY, 0.0f);
     s.roomBannerTimer = 2.8f; s.enemies.clear();
     s.bashTargetIdx = -1; s.digTargetPropIdx = -1; s.combatReady = false;
 
     for (size_t i = 0; i < r.enemySpawns.size(); ++i) {
         const EnemySpawn& sp = r.enemySpawns[i];
-        EnemyEntity e; e.type = sp.type; e.pos = sp.pos; e.patrolA = sp.patrolA; e.patrolB = sp.patrolB;
+        EnemyEntity e; e.type = sp.type; e.pos = sp.pos; e.vel = {0.0f, 0.0f, 0.0f}; e.patrolA = sp.patrolA; e.patrolB = sp.patrolB;
         e.animPhase = static_cast<float>(i) * 1.73f; e.goingToB = true; e.hp = 3;
         s.enemies.push_back(e);
     }
 
-    // Reset crumbling pillars when entering a room!
+    // Reset crumbling pillars when entering a room
     for (auto& pr : s.world.getRoomMut(roomId).props) {
         if (pr.type == PropType::CrumblePillar) { pr.crumbleState = 0; pr.crumbleTimer = 0.0f; }
     }
@@ -227,7 +233,6 @@ void GameLogic::resolveCollisions(GameState& s, glm::vec3& pos, float radius, bo
 
     if (r.shape == RoomShape::CircularTower) {
         float d = glm::length(glm::vec2(pos.x, pos.z));
-        // Central spiral pillar
         if (d < 1.32f + radius) {
             glm::vec2 dir = (d > 1e-4f) ? (glm::vec2(pos.x, pos.z) / d) : glm::vec2(0, 1);
             pos.x = dir.x * (1.32f + radius); pos.z = dir.y * (1.32f + radius);
@@ -289,7 +294,7 @@ void GameLogic::updateCrumblePillars(GameState& s, float dt) {
             pr.crumbleTimer -= dt;
             if (randFloat(s) < dt * 18.0f) spawnBurst(s, pr.pos + glm::vec3(0, -0.1f, 0), {0.58f,0.54f,0.48f,0.65f}, 2, 2, 1.1f);
             if (pr.crumbleTimer <= 0.0f) {
-                pr.crumbleState = 2; pr.crumbleTimer = 3.2f; // collapses, respawns after 3.2s!
+                pr.crumbleState = 2; pr.crumbleTimer = 3.2f;
                 s.cameraShakeTimer = 0.14f; s.cameraShakeAmp = 0.18f;
                 spawnBurst(s, pr.pos + glm::vec3(0, -0.2f, 0), {0.48f,0.44f,0.40f,0.85f}, 22, 2, 2.2f);
             }
@@ -301,8 +306,8 @@ void GameLogic::updateCrumblePillars(GameState& s, float dt) {
 }
 
 void GameLogic::updateMovement(GameState& s, const InputState& in, float dt) {
-const glm::vec3 scrUp    = glm::vec3(0.0f, 0.0f, -1.0f); // Północ (góra mapy / skos góra-prawo)
-    const glm::vec3 scrRight = glm::vec3(1.0f, 0.0f,  0.0f); // Wschód (prawo mapy / skos dół-prawo)
+    const glm::vec3 scrUp    = glm::vec3(0.0f, 0.0f, -1.0f);
+    const glm::vec3 scrRight = glm::vec3(1.0f, 0.0f,  0.0f);
 
     if (in.jumpPressed && s.playerGrounded) {
         s.playerJumpVel = 6.9f; s.playerGrounded = false; s.landSquashTimer = 0.0f;
@@ -322,38 +327,77 @@ const glm::vec3 scrUp    = glm::vec3(0.0f, 0.0f, -1.0f); // Północ (góra mapy
     glm::vec3 move(0.0f);
     if (in.up) move += scrUp; if (in.down) move -= scrUp;
     if (in.right) move += scrRight; if (in.left) move -= scrRight;
+    bool hasMove = (glm::length(move) > 0.01f);
 
     float speedMul = (s.playerAnim == PlayerAnim::Pickup) ? 0.38f
                    : ((s.playerAnim == PlayerAnim::Swing || s.playerAnim == PlayerAnim::Bash) ? 0.52f : 1.0f);
     if (!s.playerGrounded) speedMul = 1.25f;
-    if (glm::length(move) > 0.01f) {
-        move = glm::normalize(move); s.playerPos += move * (5.4f * speedMul) * dt;
-        if (s.playerAnim != PlayerAnim::Bash && s.playerAnim != PlayerAnim::Swing) s.playerYaw = std::atan2(move.x, move.z);
-        s.playerWalkPhase += dt * 12.5f; s.playerMoving = true;
-    } else s.playerMoving = false;
 
+    float bpmNorm = glm::clamp((s.bpm - BPM_BASE) / (BPM_FATAL - BPM_BASE), 0.0f, 1.0f);
+    glm::vec3 targetVel = hasMove ? (glm::normalize(move) * (5.4f * speedMul)) : glm::vec3(0.0f);
+
+    // Smooth acceleration/deceleration inertia
+    float accelRate = hasMove ? 14.5f : 11.5f;
+    glm::vec3 prevVel = s.playerVel;
+    s.playerVel = glm::mix(s.playerVel, targetVel, 1.0f - std::exp(-accelRate * dt));
+    if (!hasMove && glm::length(s.playerVel) < 0.04f) s.playerVel = glm::vec3(0.0f);
+
+    // Shortest-angle yaw inertia
+    bool lockedFacing = (s.playerAnim == PlayerAnim::Bash || s.playerAnim == PlayerAnim::Swing);
+    if (hasMove && !lockedFacing) s.targetYaw = std::atan2(move.x, move.z);
+    else if (lockedFacing) s.targetYaw = s.playerYaw;
+
+    float yawDiff = std::atan2(std::sin(s.targetYaw - s.playerYaw), std::cos(s.targetYaw - s.playerYaw));
+    s.playerYaw += yawDiff * (1.0f - std::exp(-16.0f * dt));
+    s.turnRate = glm::mix(s.turnRate, glm::clamp(yawDiff * 1.2f, -1.5f, 1.5f), 1.0f - std::exp(-14.0f * dt));
+
+    glm::vec3 beforePos = s.playerPos;
+    s.playerPos += s.playerVel * dt;
     resolveCollisions(s, s.playerPos, 0.36f, s.playerJumpY >= 0.08f);
 
+    glm::vec3 actualDisp = s.playerPos - beforePos;
+    actualDisp.y = 0.0f;
+    float actualSpeedNorm = glm::clamp(glm::length(actualDisp) / std::max(dt * 5.4f, 0.001f), 0.0f, 1.0f);
+    s.playerMoving = (actualSpeedNorm > 0.08f);
+
+    float wRate = (actualSpeedNorm > s.walkWeight) ? 14.0f : 10.0f;
+    s.walkWeight = glm::mix(s.walkWeight, actualSpeedNorm, 1.0f - std::exp(-wRate * dt));
+    if (s.walkWeight < 0.005f) s.walkWeight = 0.0f;
+    if (s.walkWeight > 0.005f) {
+        float bpmCadence = 1.0f + 0.18f * bpmNorm;
+        s.playerWalkPhase += dt * (4.0f + 9.0f * actualSpeedNorm) * bpmCadence;
+        if (s.playerWalkPhase > glm::two_pi<float>() * 100.0f) s.playerWalkPhase -= glm::two_pi<float>() * 100.0f;
+    }
+
+    // Forward/back body lean driven by velocity and acceleration
+    glm::vec3 fwd(std::sin(s.playerYaw), 0.0f, std::cos(s.playerYaw));
+    glm::vec3 accelVec = (s.playerVel - prevVel) / std::max(dt, 0.001f);
+    float fwdAccel = glm::dot(accelVec, fwd);
+    float tgtLean = glm::clamp(actualSpeedNorm * 0.075f + fwdAccel * 0.0028f, -0.07f, 0.13f);
+    s.moveLean = glm::mix(s.moveLean, tgtLean, 1.0f - std::exp(-10.0f * dt));
+
     const RoomData& r = s.world.getRoom(s.currentRoom);
-    // Smooth spiral tower elevation tracking!
     float tgtBaseY = spiralStairHeight(r, s.playerPos);
     s.playerBaseY += (tgtBaseY - s.playerBaseY) * std::min(1.0f, dt * 12.0f);
 
-    // Check chasm fall / safe ledge checkpoint!
+    // Check chasm fall / safe ledge checkpoint
     if (s.playerGrounded) {
         bool onPillar = false;
         if (isOverAbyss(s, s.playerPos, onPillar)) {
             s.bpm = std::min(BPM_FATAL - 8.0f, s.bpm + 18.0f);
             s.cameraShakeTimer = 0.24f; s.cameraShakeAmp = 0.32f;
             s.playerPos = s.safeCheckpoint;
+            s.playerVel = {0.0f, 0.0f, 0.0f}; s.walkWeight = 0.0f; s.moveLean = 0.0f;
             spawnBurst(s, s.playerPos + glm::vec3(0, 0.3f, 0), {0.55f,0.48f,0.42f,0.85f}, 14, 2, 1.8f);
             pushToast(s, "Fell in chasm! Jump [SPACE] onto stone pillars!", 2.4f);
         } else if (!onPillar) {
-            // Check not over abyss at all -> safe checkpoint
-            bool dummy = false;
             bool inAnyGap = false;
-            for (const auto& pr : r.props) if (pr.type == PropType::AbyssGap && std::abs(s.playerPos.x - pr.pos.x) < pr.scale.x * 0.52f && std::abs(s.playerPos.z - pr.pos.z) < pr.scale.z * 0.52f) inAnyGap = true;
-            if (!inAnyGap && !dummy) s.safeCheckpoint = s.playerPos;
+            for (const auto& pr : r.props)
+                if (pr.type == PropType::AbyssGap &&
+                    std::abs(s.playerPos.x - pr.pos.x) < pr.scale.x * 0.52f &&
+                    std::abs(s.playerPos.z - pr.pos.z) < pr.scale.z * 0.52f)
+                    inAnyGap = true;
+            if (!inAnyGap) s.safeCheckpoint = s.playerPos;
         }
     }
 
@@ -392,7 +436,7 @@ void GameLogic::updateActionAnim(GameState& s, float dt) {
     s.playerAnimTimer = std::max(0.0f, s.playerAnimTimer - dt);
     float progress = 1.0f - (s.playerAnimTimer / std::max(s.playerAnimDuration, 0.05f));
 
-    if (s.playerAnim == PlayerAnim::Bash && !s.swingImpactDone && progress >= 0.40f) {
+    if (s.playerAnim == PlayerAnim::Bash && !s.swingImpactDone && progress >= 0.45f) {
         s.swingImpactDone = true;
         glm::vec3 fwd(std::sin(s.playerYaw), 0.0f, std::cos(s.playerYaw));
         s.slashTimer = 0.28f; s.slashCenter = s.playerPos + fwd * 1.10f + glm::vec3(0.0f, 1.25f + s.playerBaseY, 0.0f);
@@ -422,7 +466,7 @@ void GameLogic::updateActionAnim(GameState& s, float dt) {
         if (!hitAny) spawnBurst(s, s.playerPos + fwd * 0.95f + glm::vec3(0, 0.12f, 0), {0.55f,0.48f,0.38f,0.65f}, 6, 2, 1.2f);
     }
 
-    if (s.playerAnim == PlayerAnim::Swing && !s.swingImpactDone && progress >= 0.48f) {
+    if (s.playerAnim == PlayerAnim::Swing && !s.swingImpactDone && progress >= 0.45f) {
         s.swingImpactDone = true;
         glm::vec3 fwd(std::sin(s.playerYaw), 0.0f, std::cos(s.playerYaw));
         glm::vec3 side(std::cos(s.playerYaw), 0.0f, -std::sin(s.playerYaw));
@@ -485,7 +529,6 @@ void GameLogic::updatePrompt(GameState& s) {
         }
     }
 
-    // Tower Lab Finale Puzzle prompts!
     if (r.hasFrankieSlab) {
         for (const auto& pr : r.props) {
             if (pr.type == PropType::TeslaCoil && pr.dialIndex >= 0) {
@@ -541,8 +584,8 @@ void GameLogic::updateObjective(GameState& s) {
         s.objectiveText = "GOAL: East Tomb Row - Dig [E x3] for Iron Key";
     else if (!s.hasLamp) s.objectiveText = "GOAL: Grab Storm Lamp (Misty Courtyard)";
     else if (!s.hasPickaxe) s.objectiveText = "GOAL: Grab Pickaxe (Old Sexton's Shed)";
-    else if (oc < 5 || !s.hasFuse) s.objectiveText = "GOAL: Organs " + std::to_string(oc) + "/5 | " + (s.hasFuse ? "Fuse OK" : "Find Fuse") + " - Go North!";
-    else s.objectiveText = "GOAL: Tower Lab (top-right) - Prepare Revival!";
+    else if (oc < 5 || !s.hasFuse) s.objectiveText = "GOAL: Organs " + std::to_string(oc) + "/5 | " + (s.hasFuse ? "Fuse OK" : "Find Fuse") + " -> Go North!";
+    else s.objectiveText = "GOAL: Tower Lab (top-right) -> Prepare Revival!";
 }
 
 void GameLogic::handleInteract(GameState& s) {
@@ -558,7 +601,9 @@ void GameLogic::handleInteract(GameState& s) {
             if (d < bestDist) { bestDist = d; bestIdx = static_cast<int>(i); }
         }
         if (bestIdx >= 0) {
-            glm::vec3 toE = s.enemies[bestIdx].pos - pp; s.playerYaw = std::atan2(toE.x, toE.z);
+            glm::vec3 toE = s.enemies[bestIdx].pos - pp;
+            s.playerYaw = std::atan2(toE.x, toE.z);
+            s.targetYaw = s.playerYaw;
             s.bashTargetIdx = bestIdx; startAnim(s, PlayerAnim::Bash, 0.52f, held); return;
         }
     }
@@ -586,9 +631,7 @@ void GameLogic::handleInteract(GameState& s) {
         }
     }
 
-    // Tower Lab Finale Puzzle Interactions!
     if (r.hasFrankieSlab) {
-        // 1. Tune Tesla Puzzle Coils (I -> II -> III -> I)
         for (const auto& pr : r.props) {
             if (pr.type == PropType::TeslaCoil && pr.dialIndex >= 0 &&
                 glm::distance(glm::vec2(pp.x, pp.z), glm::vec2(pr.pos.x, pr.pos.z)) < 2.4f) {
@@ -605,7 +648,6 @@ void GameLogic::handleInteract(GameState& s) {
                 updateObjective(s); return;
             }
         }
-        // 2. Install 5 organs at Frankie slab
         if (glm::distance(glm::vec2(pp.x, pp.z), glm::vec2(r.slabPos.x, r.slabPos.z)) < 2.8f) {
             if (!s.organsPlaced && organCount(s) == 5) {
                 startAnim(s, PlayerAnim::Pickup, 0.50f, ItemType::None);
@@ -616,7 +658,6 @@ void GameLogic::handleInteract(GameState& s) {
             }
             pushToast(s, s.organsPlaced ? "Organs installed! Insert Fuse & tune coils." : "Gather all 5 organs first!"); return;
         }
-        // 3. Insert Fuse / Pull Main Lever at Switch Console
         if (r.hasSwitchConsole && glm::distance(glm::vec2(pp.x, pp.z), glm::vec2(r.switchPos.x, r.switchPos.z)) < 2.6f) {
             startAnim(s, PlayerAnim::Unlock, 0.48f, ItemType::Fuse);
             if (!s.fusePlaced) {
@@ -640,7 +681,9 @@ void GameLogic::handleInteract(GameState& s) {
     for (size_t i = 0; i < r.props.size(); ++i) {
         const PropInstance& pr = r.props[i];
         if (pr.type == PropType::GraveMound && !pr.dug && glm::distance(glm::vec2(pp.x, pp.z), glm::vec2(pr.pos.x, pr.pos.z)) < 2.25f) {
-            glm::vec3 toG = pr.pos - pp; s.playerYaw = std::atan2(toG.x, toG.z);
+            glm::vec3 toG = pr.pos - pp;
+            s.playerYaw = std::atan2(toG.x, toG.z);
+            s.targetYaw = s.playerYaw;
             if (!pr.isMarkedGrave) { startAnim(s, PlayerAnim::Swing, 0.50f, held); pushToast(s, "Solid stone - look for golden DIG marker!", 2.2f); return; }
             if (s.hasSpade) { s.digTargetPropIdx = static_cast<int>(i); startAnim(s, PlayerAnim::Swing, 0.56f, ItemType::Spade); return; }
             else { startAnim(s, PlayerAnim::Pickup, 0.38f, ItemType::None); pushToast(s, "Grab the Gravedigger Spade first!"); return; }
@@ -679,8 +722,17 @@ void GameLogic::updateEnemies(GameState& s, float dt) {
         if (e.type == EnemyType::Ghost) {
             glm::vec3 tgt = (dist < 4.5f && !calmSafe) ? s.playerPos : (e.goingToB ? e.patrolB : e.patrolA);
             glm::vec3 d = tgt - e.pos; d.y = 0.0f; float dl = glm::length(d);
-            if (dl > 0.1f) { e.pos += (d / dl) * 1.45f * dt; e.yaw = std::atan2(d.x, d.z); }
-            else if (dist >= 4.5f) e.goingToB = !e.goingToB;
+            if (dl > 0.1f) {
+                glm::vec3 targetVel = (d / dl) * 1.45f;
+                e.vel = glm::mix(e.vel, targetVel, 1.0f - std::exp(-6.0f * dt));
+                e.pos += e.vel * dt;
+                float ty = std::atan2(e.vel.x, e.vel.z);
+                float yd = std::atan2(std::sin(ty - e.yaw), std::cos(ty - e.yaw));
+                e.yaw += yd * (1.0f - std::exp(-7.0f * dt));
+            } else {
+                e.vel = glm::mix(e.vel, glm::vec3(0.0f), 1.0f - std::exp(-6.0f * dt));
+                if (dist >= 4.5f) e.goingToB = !e.goingToB;
+            }
             e.pos.y = 0.28f + 0.16f * std::sin(e.animPhase);
         } else if (e.type == EnemyType::Skeleton) {
             glm::vec3 tgt = e.goingToB ? e.patrolB : e.patrolA;
@@ -713,6 +765,11 @@ void GameLogic::updateHeartbeat(GameState& s, float dt) {
     else if (r.dark && !s.hasLamp) s.bpm += 2.6f * dt;
     else s.bpm = std::max(BPM_BASE, s.bpm - 1.4f * dt);
     if (s.bpm >= BPM_FATAL) { s.bpm = BPM_FATAL; s.phase = GamePhase::GameOver; s.gameOverFade = 0.0f; return; }
+
+    float bpmNorm = glm::clamp((s.bpm - BPM_BASE) / (BPM_FATAL - BPM_BASE), 0.0f, 1.0f);
+    s.breathPhase += dt * (2.2f + 3.8f * bpmNorm);
+    if (s.breathPhase > glm::two_pi<float>() * 100.0f) s.breathPhase -= glm::two_pi<float>() * 100.0f;
+
     s.ecgPhase += (s.bpm / 60.0f) * dt;
     if (s.ecgPhase >= 1.0f) { s.ecgPhase -= std::floor(s.ecgPhase); s.heartbeatPulse = 1.0f; }
     s.heartbeatPulse = std::max(0.0f, s.heartbeatPulse - dt * 4.2f);
@@ -754,7 +811,6 @@ void GameLogic::updateStormAndVFX(GameState& s, float dt) {
         if (pr.type == PropType::TeslaCoil) {
             glm::vec3 top = pr.pos + glm::vec3(0.0f, 2.88f * pr.scale.y, 0.0f);
             coilTops.push_back(top);
-            // Continuous emerald arc beam from tuned coils into Frankie's slab!
             if (r.hasFrankieSlab && pr.dialIndex >= 0 && s.coilLevels[pr.dialIndex] == target[pr.dialIndex]) {
                 addLightningBolt(s, top, r.slabPos + glm::vec3(0.0f, 1.35f, 0.0f), {0.32f, 1.0f, 0.62f, 0.95f}, 10, 0.25f);
             }
@@ -825,7 +881,6 @@ void GameLogic::update(GameState& s, const InputState& in, float dt) {
     dt = std::min(dt, 0.10f);
     s.totalTime += dt;
 
-    // F2 DEBUG SHOWCASE WARP — cycles through every unique room & ready-to-solve Finale!
     if (in.debugWarpPressed) {
         static int warpIdx = 0;
         const int targets[6][2] = { {3,5}, {2,1}, {2,0}, {3,0}, {4,0}, {5,0} };
@@ -842,7 +897,6 @@ void GameLogic::update(GameState& s, const InputState& in, float dt) {
         if (!s.hasLamp) addItem(s, ItemType::Lamp);
         int gx = targets[warpIdx][0], gy = targets[warpIdx][1];
         if (warpIdx == 5) {
-            // Give all 5 organs + Fuse so player can test the II-III-I puzzle & 7s ending immediately!
             for (int o = 0; o < 5; ++o) s.organsCollected[o] = true;
             if (!s.hasFuse) addItem(s, ItemType::Fuse);
             s.organsPlaced = s.fusePlaced = s.puzzleSolved = false;
@@ -889,6 +943,8 @@ void GameLogic::update(GameState& s, const InputState& in, float dt) {
     }
 
     if (s.phase == GamePhase::Title) {
+        s.breathPhase += dt * 2.2f;
+        s.walkWeight = 0.0f; s.moveLean = 0.0f; s.turnRate = 0.0f; s.playerVel = {0.0f, 0.0f, 0.0f};
         updateStormAndVFX(s, dt);
         if (in.startPressed || in.interactPressed) { s.phase = GamePhase::Playing; pushToast(s, "WASD: Move | E: Action | SPACE: Jump | F2: Preview Stages!"); }
         return;
@@ -898,10 +954,13 @@ void GameLogic::update(GameState& s, const InputState& in, float dt) {
     if (s.phase == GamePhase::Paused) { if (in.pausePressed || in.startPressed) s.phase = GamePhase::Playing; return; }
     if (s.phase == GamePhase::GameOver) { s.gameOverFade = std::min(1.0f, s.gameOverFade + dt * 1.4f); updateStormAndVFX(s, dt); return; }
 
-    // 7-Second Cinematic Revival Sequence!
     if (s.phase == GamePhase::Victory) {
         s.victoryTimer += dt;
-        // Dramatic camera zoom onto Frankie's operating slab!
+        s.breathPhase += dt * 2.2f;
+        s.walkWeight = glm::mix(s.walkWeight, 0.0f, 1.0f - std::exp(-8.0f * dt));
+        s.moveLean = glm::mix(s.moveLean, 0.0f, 1.0f - std::exp(-8.0f * dt));
+        s.turnRate = 0.0f;
+        s.playerVel = {0.0f, 0.0f, 0.0f};
         float tgtZoom = (s.victoryTimer < 6.8f) ? 0.62f : 0.72f;
         s.cameraZoomMul += (tgtZoom - s.cameraZoomMul) * std::min(1.0f, dt * 1.8f);
         if (s.victoryTimer > 1.2f && s.victoryTimer < 5.6f) {

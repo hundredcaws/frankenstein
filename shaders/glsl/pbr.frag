@@ -29,7 +29,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 fogColorDarkness;
     vec4 playerPosLamp;
     vec4 pointShadowPosRad;
-    ivec4 counts; // w: bit0=victory, bits1..2=quality (0=Ultra,1=Balanced,2=Fast)
+    ivec4 counts; // w: bit0=victory, bits1..2=quality (0=Ultra,1=Balanced,2=Fast), bit3=hasReflect
     GPULight lights[16];
 } ubo;
 
@@ -67,7 +67,9 @@ float G_Smith(float NdotV, float NdotL, float rough) {
 }
 
 vec3 F_Schlick(float cosT, vec3 F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
+    float x = clamp(1.0 - cosT, 0.0, 1.0);
+    float x2 = x * x;
+    return F0 + (1.0 - F0) * (x2 * x2 * x);
 }
 
 float calcMoonShadow(vec4 sc, float NdotL, int quality) {
@@ -80,7 +82,6 @@ float calcMoonShadow(vec4 sc, float NdotL, int quality) {
     float texelSz = (quality == 0) ? (1.0 / 2048.0) : (1.0 / 1024.0);
 
     if (quality == 2) {
-        // Super fast 4-tap PCF for weak GPUs
         vec2 t = vec2(texelSz * 0.8);
         return 0.25 * (
             texture(shadowMap, vec3(uv + vec2(-t.x, -t.y), proj.z - bias)) +
@@ -90,13 +91,14 @@ float calcMoonShadow(vec4 sc, float NdotL, int quality) {
         );
     }
 
-    int taps = (quality == 0) ? 16 : 8;
+    int taps = (quality == 0) ? 9 : 6;
     float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
-    mat2 rm = mat2(cos(rot), -sin(rot), sin(rot), cos(rot));
-    float spread = (quality == 0) ? 1.75 : 1.4;
+    float cr = cos(rot), sr = sin(rot);
+    mat2 rm = mat2(cr, -sr, sr, cr);
+    float spread = (quality == 0) ? 1.65 : 1.35;
 
     float lit = 0.0;
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < 9; ++i) {
         if (i >= taps) break;
         float fi = (float(i) + 0.5) / float(taps);
         float theta = float(i) * 2.3999632;
@@ -112,19 +114,20 @@ float calcPointShadow(vec3 worldPos, vec3 lightPos, float radius) {
     float d = length(dir);
     if (d >= radius) return 1.0;
     float cur = d / radius;
-    float bias = 0.008 + 0.008 * cur;
+    float bias = 0.009 + 0.009 * cur;
 
-    const vec3 offsets[8] = vec3[](
-        vec3( 1,  1,  1), vec3(-1,  1,  1), vec3( 1, -1,  1), vec3(-1, -1,  1),
-        vec3( 1,  1, -1), vec3(-1,  1, -1), vec3( 1, -1, -1), vec3(-1, -1, -1)
+    // 4-tap symmetric tetrahedral filter (half the bandwidth of 8-tap cube corners)
+    const vec3 offsets[4] = vec3[](
+        vec3( 1,  1,  1), vec3(-1, -1,  1),
+        vec3(-1,  1, -1), vec3( 1, -1, -1)
     );
-    float disk = 0.011 * (0.4 + cur);
+    float disk = 0.012 * (0.4 + cur);
     float lit = 0.0;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 4; ++i) {
         float closest = texture(pointShadowMap, dir + offsets[i] * disk).r;
         lit += (cur - bias <= closest) ? 1.0 : 0.0;
     }
-    return lit * 0.125;
+    return lit * 0.25;
 }
 
 vec2 rainRippleOffset(vec2 p, float t) {
@@ -139,8 +142,8 @@ vec2 rainRippleOffset(vec2 p, float t) {
 
 vec2 applyPOM(vec2 uv, float layer, vec3 viewDirTS, float scale) {
     if (scale <= 0.0005 || viewDirTS.z < 0.14) return uv;
-    const float minSteps = 5.0;
-    const float maxSteps = 10.0;
+    const float minSteps = 4.0;
+    const float maxSteps = 6.0;
     float steps = mix(maxSteps, minSteps, clamp(viewDirTS.z, 0.0, 1.0));
     float layerDepth = 1.0 / steps;
     float curLayerDepth = 0.0;
@@ -149,7 +152,7 @@ vec2 applyPOM(vec2 uv, float layer, vec3 viewDirTS, float scale) {
     vec2 curUV = uv;
     float curMapDepth = 1.0 - textureLod(ormArray, vec3(curUV, layer), 0.0).a;
 
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 6; ++i) {
         if (float(i) >= steps || curLayerDepth >= curMapDepth) break;
         curUV -= deltaUV;
         curMapDepth = 1.0 - textureLod(ormArray, vec3(curUV, layer), 0.0).a;
@@ -177,6 +180,7 @@ vec3 sampleNightIBL(vec3 R, float rough, float outdoor) {
 void main() {
     int flags = int(pc.matParams.w + 0.5);
     int quality = (ubo.counts.w >> 1) & 3; // 0=Ultra, 1=Balanced, 2=Fast
+    bool hasReflect = (ubo.counts.w & 8) != 0;
     float time = ubo.camPosTime.w;
     bool isReflectPass = (flags & 256) != 0;
 
@@ -195,7 +199,7 @@ void main() {
         float fresnel = 0.20 + 0.80 * pow(clamp(1.0 - max(dot(pN, V), 0.0), 0.0, 1.0), 3.0);
 
         vec3 reflCol;
-        if (quality < 2) {
+        if (quality < 2 && hasReflect) {
             vec4 rClip = ubo.reflectViewProj * vec4(inWorldPos, 1.0);
             vec2 rUV = clamp(rClip.xy / max(abs(rClip.w), 1e-4) * 0.5 + 0.5 + rip * 0.010, 0.003, 0.997);
             reflCol = texture(reflectMap, rUV).rgb;
@@ -277,33 +281,37 @@ void main() {
 
     vec3 F0 = mix(vec3(0.04), albedo, metal);
     float NdotV = max(dot(N, V), 1e-4);
+    bool isSSS = (flags & 64) != 0;
 
     vec3 Lo = vec3(0.0);
 
-    // 1. Directional Moonlight
+    // 1. Directional Moonlight (skip shadow & GGX when facing away)
     {
         vec3 L = normalize(ubo.moonDirIntensity.xyz);
-        vec3 H = normalize(L + V);
-        float NdotL = max(dot(N, L), 0.0);
-        float sh = isReflectPass ? 1.0 : calcMoonShadow(inShadowCoord, NdotL, quality);
-        float moonPow = ubo.moonDirIntensity.w + ubo.moonColorFlash.w * 2.4;
-        vec3 rad = ubo.moonColorFlash.rgb * moonPow;
+        float rawNdotL = dot(N, L);
+        float NdotL = max(rawNdotL, 0.0);
+        if (NdotL > 0.0 || isSSS) {
+            float sh = isReflectPass ? 1.0 : calcMoonShadow(inShadowCoord, NdotL, quality);
+            float moonPow = ubo.moonDirIntensity.w + ubo.moonColorFlash.w * 2.4;
+            vec3 rad = ubo.moonColorFlash.rgb * moonPow;
 
-        float D = D_GGX(max(dot(N, H), 0.0), rough);
-        float G = G_Smith(NdotV, NdotL, rough);
-        vec3 F = F_Schlick(max(dot(H, V), 0.0), F0);
-        vec3 kD = (1.0 - F) * (1.0 - metal);
-        vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
-
-        Lo += (kD * albedo / PI + spec) * rad * NdotL * sh;
-
-        if ((flags & 64) != 0) {
-            float wrap = max((dot(N, L) + 0.45) / 1.45, 0.0);
-            Lo += albedo * rad * wrap * 0.22 * (0.25 + 0.75 * sh);
+            if (NdotL > 0.0) {
+                vec3 H = normalize(L + V);
+                float D = D_GGX(max(dot(N, H), 0.0), rough);
+                float G = G_Smith(NdotV, NdotL, rough);
+                vec3 F = F_Schlick(max(dot(H, V), 0.0), F0);
+                vec3 kD = (1.0 - F) * (1.0 - metal);
+                vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
+                Lo += (kD * albedo / PI + spec) * rad * NdotL * sh;
+            }
+            if (isSSS) {
+                float wrap = max((rawNdotL + 0.45) / 1.45, 0.0);
+                Lo += albedo * rad * wrap * 0.22 * (0.25 + 0.75 * sh);
+            }
         }
     }
 
-    // 2. Dynamic Flickering Point Lights
+    // 2. Dynamic Flickering Point Lights (early-out when facing away or out of range)
     int lightCount = ubo.counts.x;
     for (int i = 0; i < lightCount; ++i) {
         vec3 lPos = ubo.lights[i].posRadius.xyz;
@@ -313,10 +321,13 @@ void main() {
         if (d >= rad) continue;
 
         vec3 L = Lvec / max(d, 1e-4);
-        vec3 H = normalize(L + V);
-        float NdotL = max(dot(N, L), 0.0);
+        float rawNdotL = dot(N, L);
+        float NdotL = max(rawNdotL, 0.0);
+        if (NdotL <= 0.0 && !isSSS) continue;
 
-        float win = clamp(1.0 - pow(d / rad, 4.0), 0.0, 1.0);
+        float ratio = d / rad;
+        float r2 = ratio * ratio;
+        float win = clamp(1.0 - r2 * r2, 0.0, 1.0);
         float att = (win * win) / (0.42 + d * d * 0.44);
         vec3 radiance = ubo.lights[i].colorIntensity.rgb * ubo.lights[i].colorIntensity.w * att;
 
@@ -325,16 +336,17 @@ void main() {
             pSh = calcPointShadow(inWorldPos, ubo.pointShadowPosRad.xyz, ubo.pointShadowPosRad.w);
         }
 
-        float D = D_GGX(max(dot(N, H), 0.0), rough);
-        float G = G_Smith(NdotV, NdotL, rough);
-        vec3 F = F_Schlick(max(dot(H, V), 0.0), F0);
-        vec3 kD = (1.0 - F) * (1.0 - metal);
-        vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
-
-        Lo += (kD * albedo / PI + spec) * radiance * NdotL * pSh;
-
-        if ((flags & 64) != 0) {
-            float wrap = max((dot(N, L) + 0.55) / 1.55, 0.0);
+        if (NdotL > 0.0) {
+            vec3 H = normalize(L + V);
+            float D = D_GGX(max(dot(N, H), 0.0), rough);
+            float G = G_Smith(NdotV, NdotL, rough);
+            vec3 F = F_Schlick(max(dot(H, V), 0.0), F0);
+            vec3 kD = (1.0 - F) * (1.0 - metal);
+            vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
+            Lo += (kD * albedo / PI + spec) * radiance * NdotL * pSh;
+        }
+        if (isSSS) {
+            float wrap = max((rawNdotL + 0.55) / 1.55, 0.0);
             Lo += albedo * radiance * wrap * 0.26 * (0.20 + 0.80 * pSh);
         }
     }
@@ -344,7 +356,7 @@ void main() {
     vec3 F_ibl = F_Schlick(NdotV, F0);
     vec3 envSpec = sampleNightIBL(R, rough, float(ubo.counts.y)) * F_ibl * mix(1.0 - rough * 0.85, 1.0, metal) * totalAO;
 
-    if (quality < 2 && !isReflectPass && geoN.y > 0.90 && inWorldPos.y < 0.04 && (flags & 32) != 0 && rough < 0.30) {
+    if (quality < 2 && hasReflect && !isReflectPass && geoN.y > 0.90 && inWorldPos.y < 0.04 && (flags & 32) != 0 && rough < 0.30) {
         vec4 rClip = ubo.reflectViewProj * vec4(inWorldPos, 1.0);
         vec2 rUV = clamp(rClip.xy / max(abs(rClip.w), 1e-4) * 0.5 + 0.5, 0.002, 0.998);
         vec3 pRefl = texture(reflectMap, rUV).rgb;
@@ -370,12 +382,13 @@ void main() {
     float fogAmt = 1.0 - exp(-max(camDist - 16.0, 0.0) * ubo.ambientFogDensity.w);
     color = mix(color, ubo.fogColorDarkness.rgb, clamp(fogAmt, 0.0, 0.60));
 
-    // Softer translucent ectoplasm ghost (spooky silhouette stays visible instead of pure white bloom!)
+    // Translucent ectoplasm ghost (respects breathing alpha pulse & hit flash from CPU)
     float alpha = pc.baseColor.a;
     if ((flags & 1) != 0) {
         float fres = pow(clamp(1.0 - NdotV, 0.0, 1.0), 1.9);
-        color = vec3(0.06, 0.24, 0.22) + vec3(0.14, 0.62, 0.48) * (0.35 + 0.85 * fres);
-        alpha = clamp(0.24 + 0.56 * fres, 0.0, 0.82);
+        color = vec3(0.06, 0.24, 0.22) + vec3(0.14, 0.62, 0.48) * (0.35 + 0.85 * fres) + pc.emissiveLayer.rgb * 0.55;
+        float pulseScale = clamp(pc.baseColor.a / 0.70, 0.75, 1.20);
+        alpha = clamp((0.24 + 0.56 * fres) * pulseScale, 0.0, 0.86);
     }
 
     outColor = vec4(color, alpha);
