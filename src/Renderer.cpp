@@ -1580,11 +1580,21 @@ void FrankensteinApp::buildSceneDraws(float dt) {
 
         glm::vec3 invTint = (game.invulnTimer > 0.0f && (static_cast<int>(game.totalTime * 16.0f) & 1)) ? glm::vec3(1,0.42f,0.42f) : glm::vec3(1);
 
+
+        float dressSway = r.outdoor ? 0.036f : 0.015f;
+        float hairSway  = r.outdoor ? 0.018f : 0.008f;
+        fk::ObjectPushConstants dressPC  = makePC(dressM, glm::vec4(glm::vec3(0.88f,0.86f,0.92f)*invTint,1), {0.03f,0.03f,0.06f,fk::TEX_FABRIC}, 0.82f, 0, 1, fk::MAT_FLAG_VELVET, 0, 0.65f, dressSway);
+        fk::ObjectPushConstants hairPC   = makePC(hairM,  glm::vec4(glm::vec3(0.07f,0.06f,0.09f)*invTint,1), {0,0,0,fk::TEX_FABRIC}, 0.50f, 0.16f, 1, 0, 0, 0.55f, hairSway);
+        fk::ObjectPushConstants streakPC = makePC(hairM,  {1,0.99f,0.96f,1}, {0.24f,0.28f,0.40f,fk::TEX_FABRIC}, 0.40f, 0, 1, 0, 0, 0.80f, hairSway);
+        dressPC.extra.z  = ww;
+        hairPC.extra.z   = -1.0f - ww;
+        streakPC.extra.z = -1.0f - ww;
         opaqueDraws.push_back({ fk::MESH_BRIDE_DRESS,  dressPC });
         opaqueDraws.push_back({ fk::MESH_BRIDE_TORSO,  makePC(upperM, glm::vec4(glm::vec3(0.97f,0.89f,0.84f)*invTint,1), {0,0,0,fk::TEX_BONE_FLESH}, 0.48f, 0, 1, fk::MAT_FLAG_SSS, 0, 0.50f) });
         opaqueDraws.push_back({ fk::MESH_BRIDE_HEAD,   makePC(headM,  glm::vec4(glm::vec3(0.98f,0.90f,0.85f)*invTint,1), {0,0,0,fk::TEX_BONE_FLESH}, 0.44f, 0, 1, fk::MAT_FLAG_SSS, 0, 0.55f) });
-   opaqueDraws.push_back({ fk::MESH_BRIDE_HAIR,   hairPC });
-    opaqueDraws.push_back({ fk::MESH_BRIDE_STREAK, streakPC });
+        opaqueDraws.push_back({ fk::MESH_BRIDE_HAIR,   hairPC });
+        opaqueDraws.push_back({ fk::MESH_BRIDE_STREAK, streakPC });
+
 
         fk::ItemType held = logic.activeHeldItem(game);
         if (held != fk::ItemType::None && held != fk::ItemType::Lamp) {
