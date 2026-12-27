@@ -1395,7 +1395,10 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             float gAlpha = 0.64f + 0.12f * std::sin(e.animPhase * 1.4f);
             em = glm::rotate(glm::rotate(em, 0.16f * gSpd, {1,0,0}), gRoll, {0,0,1});
             em = glm::scale(em, {scaleXZ, scaleY, scaleXZ});
+            fk::ObjectPushConstants gpc = makePC(em, {0.24f,0.68f,0.56f,gAlpha}, glm::vec4(glm::vec3(0.08f,0.42f,0.34f)+((recoil>0.45f)?glm::vec3(1,0.85f,0.42f)*(recoil-0.35f):glm::vec3(0)), fk::TEX_FABRIC), 0.5f, 0, 1, fk::MAT_FLAG_GHOST, 0, 0.9f, 0.07f);
+            gpc.extra.z = gSpd;
             alphaDraws.push_back({ fk::MESH_GHOST, gpc, false, true });
+
         } else {
             em = glm::scale(em, {scaleXZ, scaleY, scaleXZ});
             glm::vec3 hitFlash = (recoil > 0.45f) ? glm::vec3(1,0.85f,0.42f) * (recoil - 0.35f) : glm::vec3(0);
