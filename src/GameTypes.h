@@ -118,7 +118,6 @@ enum MeshId : uint32_t {
     MESH_SKEL_THIGH_R,
     MESH_SKEL_SHIN_R,
     MESH_COUNT
-    MESH_COUNT
 };
 
 inline glm::vec3 keyColorRGB(KeyColor c) {
