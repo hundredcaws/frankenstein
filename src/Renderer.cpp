@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include "SkeletonAnimData.h"
 
 #if defined(_WIN32)
 constexpr uint32_t FK_KEY_TAB = VK_TAB;
@@ -1399,11 +1400,42 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             gpc.extra.z = gSpd;
             alphaDraws.push_back({ fk::MESH_GHOST, gpc, false, true });
 
+} else if (e.type == fk::EnemyType::Skeleton) {
+            glm::vec3 hitFlash = (recoil > 0.45f) ? glm::vec3(1.0f, 0.85f, 0.42f) * (recoil - 0.35f) : glm::vec3(0.0f);
+            float skelYaw = (recoil > 0.1f) ? e.hitReactYaw : e.yaw;
+            glm::mat4 skelRoot = makeTransform(e.pos + glm::vec3(jitter * 0.6f, 0.0f, 0.0f), skelYaw);
+
+            std::array<fk::SkelBoneKey, fk::SKEL_BONE_COUNT> pose{};
+            std::array<fk::SkelBoneKey, fk::SKEL_BONE_COUNT> hitPose{};
+
+            if (e.stunTimer > 0.0f && recoil < 0.05f) {
+                float idleDur = std::max(fk::SKEL_ANIM_IDLE.duration, 0.01f);
+                fk::sampleSkeletonClip(fk::SKEL_ANIM_IDLE, game.totalTime / idleDur, pose);
+            } else {
+                float phaseNorm = e.animPhase / glm::two_pi<float>();
+                fk::sampleSkeletonClip(fk::SKEL_ANIM_WALK, phaseNorm, pose);
+            }
+
+            if (recoil > 0.001f) {
+                float hitT = 1.0f - recoil; // 0 = uderzenie, 1 = powrót do pozycji
+                fk::sampleSkeletonClip(fk::SKEL_ANIM_HIT, hitT, hitPose);
+                fk::blendSkeletonPoses(pose, hitPose, glm::clamp(recoil * 3.0f, 0.0f, 1.0f), pose);
+            }
+
+            for (uint32_t b = 0; b < fk::SKEL_BONE_COUNT; ++b) {
+                glm::mat4 bm = skelRoot * fk::skelBoneMatrix(pose[b]);
+                auto mid = static_cast<fk::MeshId>(fk::MESH_SKEL_PELVIS + b);
+                opaqueDraws.push_back({
+                    mid,
+                    makePC(bm, {0.72f, 0.65f, 0.52f, 1.0f},
+                           glm::vec4(hitFlash * 0.9f, fk::TEX_BONE_FLESH),
+                           0.76f, 0.0f, 1.0f, 0.0f, 0.0f, 0.45f)
+                });
+            }
         } else {
             em = glm::scale(em, {scaleXZ, scaleY, scaleXZ});
-            glm::vec3 hitFlash = (recoil > 0.45f) ? glm::vec3(1,0.85f,0.42f) * (recoil - 0.35f) : glm::vec3(0);
-            if (e.type == fk::EnemyType::Skeleton) opaqueDraws.push_back({ fk::MESH_SKELETON, makePC(em, {0.68f,0.61f,0.48f,1}, glm::vec4(hitFlash*0.9f, fk::TEX_BONE_FLESH), 0.78f, 0, 1, 0, 0, 0.45f) });
-            else opaqueDraws.push_back({ fk::MESH_GHOUL, makePC(em, {0.46f,0.60f,0.44f,1}, glm::vec4(glm::vec3(0.14f,0.06f,0.03f)+hitFlash*0.8f, fk::TEX_FABRIC), 0.85f, 0, 1, fk::MAT_FLAG_VELVET, 0, 0.45f) });
+            glm::vec3 hitFlash = (recoil > 0.45f) ? glm::vec3(1, 0.85f, 0.42f) * (recoil - 0.35f) : glm::vec3(0);
+            opaqueDraws.push_back({ fk::MESH_GHOUL, makePC(em, {0.46f, 0.60f, 0.44f, 1}, glm::vec4(glm::vec3(0.14f, 0.06f, 0.03f) + hitFlash * 0.8f, fk::TEX_FABRIC), 0.85f, 0, 1, fk::MAT_FLAG_VELVET, 0, 0.45f) });
         }
     }
 

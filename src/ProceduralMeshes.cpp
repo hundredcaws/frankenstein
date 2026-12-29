@@ -2,6 +2,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
+#include "SkeletonAnimData.h"
 
 namespace fk {
 
@@ -608,6 +609,8 @@ ProceduralMeshSet generateProceduralMeshes() {
     // NEW: Circular Tower Wall & True Round Spiral Staircase!
     buildTowerWall(set.meshes[MESH_TOWER_WALL]);
     buildSpiralStaircase(set.meshes[MESH_SPIRAL_STAIRCASE]);
+
+    populateSkeletonMeshes(set);
 
     for (auto& mesh : set.meshes) finalizeTangents(mesh);
     return set;

@@ -67,6 +67,7 @@ endif()
 set(GAME_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ProceduralTextures.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ProceduralMeshes.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SkeletonAnimData.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WorldData.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GameLogic.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Renderer.cpp"
