@@ -265,6 +265,15 @@ bool AudioSystem::init() {
             impl->thunderSamples.push_back(std::move(s));
         }
     }
+    for (const char* p : paths) {
+    ThunderSample s;
+    if (loadWavStereo48k(p, s)) {
+        std::printf("[Audio] Loaded %s (%llu frames)\n", p, static_cast<unsigned long long>(s.frames));
+        impl->thunderSamples.push_back(std::move(s));
+    } else {
+        std::printf("[Audio] FAILED to load %s\n", p);
+    }
+    }
 
     if (ma_device_init(nullptr, &cfg, &impl->device) != MA_SUCCESS) {
         delete impl;
