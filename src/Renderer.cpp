@@ -148,6 +148,7 @@ FrankensteinApp::FrankensteinApp() : VulkanExampleBase() {
 }
 
 FrankensteinApp::~FrankensteinApp() {
+    audio.shutdown();
     if (device != VK_NULL_HANDLE) vkDeviceWaitIdle(device);
     if (uiInitialized) { ui.freeResources(); uiInitialized = false; }
 
@@ -949,6 +950,7 @@ void FrankensteinApp::initGameUI() {
 }
 
 void FrankensteinApp::prepare() {
+    audio.init();
     VulkanExampleBase::prepare();
     autoDetectQuality();
     createSamplers(); createDummyTexture(); uploadProceduralTextures(); uploadProceduralMeshes();
@@ -2110,6 +2112,7 @@ void FrankensteinApp::updateGameHUD() {
 }
 
 void FrankensteinApp::render() {
+
     if (!prepared) return;
     float dt = std::max(frameTimer, 1.0f / 240.0f);
     fpsSmooth = fpsSmooth * 0.9f + (1.0f / dt) * 0.1f;
@@ -2128,4 +2131,14 @@ void FrankensteinApp::render() {
     updateGameHUD();
     recordCommandBuffer(drawCmdBuffers[currentBuffer], currentBuffer);
     submitFrame(false);
+
+    fk::AudioFrameInput audioIn{
+    game.bpm,
+    game.coilHumLevel,
+    game.ghostThreatLevel,
+    false
+};
+audio.submitFrame(audioIn, game.audioEvents, game.audioEventCount);
+game.audioEventCount = 0;
+game.ghostThreatLevel = 0.0f;
 }

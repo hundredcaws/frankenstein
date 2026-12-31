@@ -73,6 +73,7 @@ public:
     void keyPressed(uint32_t keyCode) override;
 
 private:
+    fk::AudioSystem audio;
     fk::GameState game;
     fk::GameLogic logic;
     fk::InputState pendingInput;
