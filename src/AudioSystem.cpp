@@ -12,6 +12,10 @@ namespace fk {
     constexpr int MAX_PENDING_EVENTS = 32;
     constexpr int MAX_VOICES         = 8;
 
+    struct ThunderSample {
+        std::vector<float> pcm; // stereo, 48000 Hz, f32
+        ma_uint64 frames = 0;
+    };
     struct ActiveVoice {
         AudioEventType type = AudioEventType::None;
         float delayLeft  = 0.0f;
@@ -53,10 +57,7 @@ struct AudioSystem::Impl {
     float  lpState         = 0.0f;
     uint32_t synthRng      = 0x9E3779B9u;
 
-    struct ThunderSample {
-    std::vector<float> pcm; // stereo, 48000 Hz, f32
-    ma_uint64 frames = 0;
-    };
+
     std::vector<ThunderSample> thunderSamples;
     size_t nextThunderIdx = 0;
 
@@ -116,6 +117,8 @@ struct AudioSystem::Impl {
 
         for (ma_uint32 i = 0; i < frameCount; ++i) {
             float mix = 0.0f;
+            float mixL = 0.0f;   // <--- TU
+            float mixR = 0.0f;   // <--- TU
 
             // 1. PrzydŸwiêk cewek (50 Hz + lekka harmoniczna)
             if (humLevel > 0.001f) {
