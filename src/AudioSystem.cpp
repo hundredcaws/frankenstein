@@ -36,12 +36,12 @@ struct AudioSystem::Impl {
     std::atomic<float> ghostThreat{0.0f};
     std::atomic<bool>  muted{false};
 
-    // Prosta kolejka wejœciowa z w¹tku gry do w¹tku audio
+    // Prosta kolejka wejÅ“ciowa z wÂ¹tku gry do wÂ¹tku audio
     std::atomic<uint32_t> writeIdx{0};
     std::atomic<uint32_t> readIdx{0};
     AudioEvent ring[MAX_PENDING_EVENTS]{};
 
-    // Stan syntezy (tylko wewn¹trz callbacku audio)
+    // Stan syntezy (tylko wewnÂ¹trz callbacku audio)
     ActiveVoice voices[MAX_VOICES]{};
     double humPhase        = 0.0;
     double heartbeatTimer  = 0.0;
@@ -53,7 +53,7 @@ struct AudioSystem::Impl {
         uint32_t w = writeIdx.load(std::memory_order_relaxed);
         uint32_t next = (w + 1u) % MAX_PENDING_EVENTS;
         if (next == readIdx.load(std::memory_order_acquire)) {
-            return; // kolejka pe³na — pomiñ zamiast blokowaæ
+            return; // kolejka peÂ³na â€” pomiÃ± zamiast blokowaÃ¦
         }
         ring[w] = ev;
         writeIdx.store(next, std::memory_order_release);
@@ -75,7 +75,46 @@ struct AudioSystem::Impl {
                     v.intensity = std::max(ev.intensity, 0.5f);
                     v.rng       = synthRng ^ (v.rng + 0x27D4EB2Du);
                     switch (ev.type) {
-                        case AudioEventType::Thunder:      v.duration = 1.6f;  break;
+                        case AudioEventType::Thunder: {
+                            // Szum rÃ³Å¼owy (Paul Kellet â€” duÅ¼o bardziej naturalny niÅ¼ surowy LCG)
+                            v.pinkB0 = 0.99765f * v.pinkB0 + n * 0.0990460f;
+                            v.pinkB1 = 0.96300f * v.pinkB1 + n * 0.2965164f;
+                            v.pinkB2 = 0.57000f * v.pinkB2 + n * 1.0526913f;
+                            float pink = (v.pinkB0 + v.pinkB1 + v.pinkB2 + n * 0.1848f) * 0.12f;
+
+                            // 1. Trzask wyÅ‚adowania na poczÄ…tku (high-pass z n)
+                            float hp = 0.85f * (v.hpOut + n - v.hpPrev);
+                            v.hpPrev = n;
+                            v.hpOut = hp;
+                            float crackEnv = std::exp(-v.age * 28.0f);
+                            float crack = hp * crackEnv * 0.45f;
+
+                            // 2. Dudnienie / echo (wolny filtr dolnoprzepustowy + LFO)
+                            v.lfoPhase += 2.0 * 3.14159265 * 1.35 * dt;
+                            float lfo = 0.65f + 0.35f * static_cast<float>(std::sin(v.lfoPhase));
+                            float cutoff = 0.008f + 0.022f * lfo * (1.0f - p * 0.6f);
+                            v.lpSlow += cutoff * (pink - v.lpSlow);
+
+                            // 3. Sub-bas z opadajÄ…cym strojem (uderzenie w klatkÄ™ piersiowÄ…)
+                            float pitchHz = 78.0f * std::exp(-v.age * 2.2f) + 28.0f;
+                            v.subPhase += 2.0 * 3.14159265 * pitchHz * dt;
+                            if (v.subPhase > 6.283185307179586) v.subPhase -= 6.283185307179586;
+                            float subEnv = std::exp(-v.age * 3.4f);
+                            float sub = static_cast<float>(std::sin(v.subPhase)) * subEnv * 0.55f;
+
+                            // Obwiednia: szybki atak, potem wielofalowe echo
+                            float attack = std::min(1.0f, v.age / 0.025f);
+                            float bodyEnv = std::pow(std.max(0.0f, 1.0f - p), 1.7f) * attack;
+
+                            float thunderMono = (v.lpSlow * 1.85f * lfo + sub + crack) * bodyEnv * v.intensity;
+
+                            // Lekkie rozstrzelenie stereo
+                            float gL = 1.0f - std::max(0.0f, v.pan);
+                            float gR = 1.0f + std::min(0.0f, v.pan);
+                            mixL += thunderMono * gL;
+                            mixR += thunderMono * gR;
+                            break;
+                        }
                         case AudioEventType::CoilZap:      v.duration = 0.22f; break;
                         case AudioEventType::DialClick:    v.duration = 0.04f; break;
                         case AudioEventType::Pickup:       v.duration = 0.18f; break;
@@ -106,7 +145,7 @@ struct AudioSystem::Impl {
         for (ma_uint32 i = 0; i < frameCount; ++i) {
             float mix = 0.0f;
 
-            // 1. PrzydŸwiêk cewek (50 Hz + lekka harmoniczna)
+            // 1. PrzydÅ¸wiÃªk cewek (50 Hz + lekka harmoniczna)
             if (humLevel > 0.001f) {
                 double s50  = std::sin(impl->humPhase);
                 double s150 = std::sin(impl->humPhase * 3.0);
@@ -115,7 +154,7 @@ struct AudioSystem::Impl {
                 if (impl->humPhase > 6.283185307179586) impl->humPhase -= 6.283185307179586;
             }
 
-            // 2. Têtno gdy wróg blisko
+            // 2. TÃªtno gdy wrÃ³g blisko
             if (threat > 0.05f) {
                 impl->heartbeatTimer += dt;
                 if (impl->heartbeatTimer >= beatPeriod) {
@@ -185,7 +224,7 @@ struct AudioSystem::Impl {
             }
 
             if (isMuted) mix = 0.0f;
-            // Miêkkie ograniczenie, ¿eby nie przesterowaæ
+            // MiÃªkkie ograniczenie, Â¿eby nie przesterowaÃ¦
             mix = std::tanh(mix);
 
             out[i * 2 + 0] = mix;
