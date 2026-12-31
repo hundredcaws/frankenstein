@@ -3,6 +3,7 @@
 #include "AudioSystem.h"
 
 #include <cmath>
+#include <algorithm>
 #include <cstring>
 
 namespace fk {
