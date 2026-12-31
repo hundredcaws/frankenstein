@@ -13,6 +13,7 @@
 #endif
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
+#include "AudioSystem.h"
 
 namespace fk {
 
