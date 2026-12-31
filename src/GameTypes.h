@@ -13,21 +13,8 @@
 #endif
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
-#include "AudioSystem.h"
 
 namespace fk {
-
-    static constexpr int MAX_AUDIO_EVENTS = 16;
-AudioEvent audioEvents[MAX_AUDIO_EVENTS]{};
-int audioEventCount = 0;
-float coilHumLevel = 0.0f;
-float ghostThreatLevel = 0.0f;
-
-void emitAudio(AudioEventType type, float intensity = 1.0f, float delay = 0.0f) {
-    if (audioEventCount < MAX_AUDIO_EVENTS) {
-        audioEvents[audioEventCount++] = { type, intensity, delay };
-    }
-}
 
 constexpr int GRID_W = 6;
 constexpr int GRID_H = 6;
