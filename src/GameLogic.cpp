@@ -800,9 +800,9 @@ void GameLogic::updateStormAndVFX(GameState& s, float dt) {
     s.lightningVerts.clear();
     s.stormTimer -= dt;
     if (s.stormTimer <= 0.0f) {
-            float delay = r.outdoor ? 0.25f : 0.65f;
-        s.emitAudio(AudioEventType::Thunder, s.lightningFlash, delay);
+        float delay = r.outdoor ? 0.25f : 0.65f;
         s.lightningFlash = (r.outdoor || r.hasFrankieSlab) ? (0.85f + randFloat(s) * 0.15f) : 0.35f;
+        s.emitAudio(AudioEventType::Thunder, s.lightningFlash, delay);
         s.stormTimer = (s.phase == GamePhase::Victory) ? (0.18f + randFloat(s) * 0.18f) : (6.0f + randFloat(s) * 8.0f);
     }
     s.lightningFlash = std::max(0.0f, s.lightningFlash - dt * (s.phase == GamePhase::Victory ? 2.0f : 3.2f));

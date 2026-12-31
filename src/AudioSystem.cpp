@@ -36,12 +36,12 @@ struct AudioSystem::Impl {
     std::atomic<float> ghostThreat{0.0f};
     std::atomic<bool>  muted{false};
 
-    // Prosta kolejka wejÅ“ciowa z wÂ¹tku gry do wÂ¹tku audio
+    // Prosta kolejka wejœciowa z w¹tku gry do w¹tku audio
     std::atomic<uint32_t> writeIdx{0};
     std::atomic<uint32_t> readIdx{0};
     AudioEvent ring[MAX_PENDING_EVENTS]{};
 
-    // Stan syntezy (tylko wewnÂ¹trz callbacku audio)
+    // Stan syntezy (tylko wewn¹trz callbacku audio)
     ActiveVoice voices[MAX_VOICES]{};
     double humPhase        = 0.0;
     double heartbeatTimer  = 0.0;
@@ -53,7 +53,7 @@ struct AudioSystem::Impl {
         uint32_t w = writeIdx.load(std::memory_order_relaxed);
         uint32_t next = (w + 1u) % MAX_PENDING_EVENTS;
         if (next == readIdx.load(std::memory_order_acquire)) {
-            return; // kolejka peÂ³na â€” pomiÃ± zamiast blokowaÃ¦
+            return; // kolejka pe³na — pomiñ zamiast blokowaæ
         }
         ring[w] = ev;
         writeIdx.store(next, std::memory_order_release);
@@ -72,7 +72,7 @@ struct AudioSystem::Impl {
                     v.type      = ev.type;
                     v.delayLeft = ev.delay < 0.0f ? 0.0f : ev.delay;
                     v.age       = 0.0f;
-                    v.intensity = ev.intensity;
+                    v.intensity = std::max(ev.intensity, 0.5f);
                     v.rng       = synthRng ^ (v.rng + 0x27D4EB2Du);
                     switch (ev.type) {
                         case AudioEventType::Thunder:      v.duration = 1.6f;  break;
@@ -106,7 +106,7 @@ struct AudioSystem::Impl {
         for (ma_uint32 i = 0; i < frameCount; ++i) {
             float mix = 0.0f;
 
-            // 1. PrzydÅ¸wiÃªk cewek (50 Hz + lekka harmoniczna)
+            // 1. PrzydŸwiêk cewek (50 Hz + lekka harmoniczna)
             if (humLevel > 0.001f) {
                 double s50  = std::sin(impl->humPhase);
                 double s150 = std::sin(impl->humPhase * 3.0);
@@ -115,7 +115,7 @@ struct AudioSystem::Impl {
                 if (impl->humPhase > 6.283185307179586) impl->humPhase -= 6.283185307179586;
             }
 
-            // 2. TÃªtno gdy wrÃ³g blisko
+            // 2. Têtno gdy wróg blisko
             if (threat > 0.05f) {
                 impl->heartbeatTimer += dt;
                 if (impl->heartbeatTimer >= beatPeriod) {
@@ -130,24 +130,7 @@ struct AudioSystem::Impl {
                 }
             }
 
-            // TYMCZASOWY TEST AUDIO â€” usuÅ„ po sprawdzeniu
-if (pOutput != nullptr) {
-    float* out = static_cast<float*>(pOutput);
-    static int testSample = 0;
-    const int sampleRate = 48000;
-    for (ma_uint32 i = 0; i < frameCount; ++i) {
-        float sample = 0.0f;
-        if (testSample < sampleRate * 5) {
-            int posInSec = testSample % sampleRate;
-            if (posInSec < sampleRate / 5) { // 200 ms gÅ‚oÅ›nego sygnaÅ‚u co 1 s
-                sample = (posInSec % 20 < 10) ? 0.6f : -0.6f; // prostokÄ…t ~2.4 kHz, dobrze sÅ‚yszalny
-            }
-            testSample++;
-        }
-        out[i * 2 + 0] += sample;
-        out[i * 2 + 1] += sample;
-    }
-}
+
 
             // 3. Zdarzenia jednorazowe
             for (auto& v : impl->voices) {
@@ -202,7 +185,7 @@ if (pOutput != nullptr) {
             }
 
             if (isMuted) mix = 0.0f;
-            // MiÃªkkie ograniczenie, Â¿eby nie przesterowaÃ¦
+            // Miêkkie ograniczenie, ¿eby nie przesterowaæ
             mix = std::tanh(mix);
 
             out[i * 2 + 0] = mix;
