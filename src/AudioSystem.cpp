@@ -24,7 +24,7 @@ namespace fk {
         state ^= state << 5;
         return (static_cast<float>(state & 0x00FFFFFFu) / 8388608.0f) - 1.0f;
     }
-}
+
 
 struct AudioSystem::Impl {
     ma_device device{};
@@ -241,4 +241,5 @@ void AudioSystem::submitFrame(const AudioFrameInput& input,
     for (int i = 0; i < eventCount; ++i) {
         impl->pushEvent(events[i]);
     }
+}
 }
