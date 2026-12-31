@@ -1,5 +1,5 @@
 #define MINIAUDIO_IMPLEMENTATION
-#include "external/miniaudio.h"
+#include "miniaudio.h"
 #include "AudioSystem.h"
 
 #include <cmath>
