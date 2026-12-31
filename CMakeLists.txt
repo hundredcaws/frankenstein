@@ -71,6 +71,7 @@ set(GAME_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GameLogic.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Renderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/AudioSystem.cpp"
 )
 
 if(WIN32)
