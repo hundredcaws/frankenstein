@@ -5,6 +5,7 @@
 #include <cmath>
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
 #include <vector>
 #include <string>
 
@@ -16,6 +17,7 @@ namespace fk {
         std::vector<float> pcm; // stereo, 48000 Hz, f32
         ma_uint64 frames = 0;
     };
+
     struct ActiveVoice {
         AudioEventType type = AudioEventType::None;
         float delayLeft  = 0.0f;
@@ -34,7 +36,6 @@ namespace fk {
         return (static_cast<float>(state & 0x00FFFFFFu) / 8388608.0f) - 1.0f;
     }
 
-
 struct AudioSystem::Impl {
     ma_device device{};
     bool deviceInited = false;
@@ -44,19 +45,18 @@ struct AudioSystem::Impl {
     std::atomic<float> ghostThreat{0.0f};
     std::atomic<bool>  muted{false};
 
-    // Prosta kolejka wejœciowa z w¹tku gry do w¹tku audio
+    // Prosta kolejka wejÅ›ciowa z wÄ…tku gry do wÄ…tku audio
     std::atomic<uint32_t> writeIdx{0};
     std::atomic<uint32_t> readIdx{0};
     AudioEvent ring[MAX_PENDING_EVENTS]{};
 
-    // Stan syntezy (tylko wewn¹trz callbacku audio)
+    // Stan syntezy (tylko wewnÄ…trz callbacku audio)
     ActiveVoice voices[MAX_VOICES]{};
     double humPhase        = 0.0;
     double heartbeatTimer  = 0.0;
     double heartbeatPulse  = 0.0;
     float  lpState         = 0.0f;
     uint32_t synthRng      = 0x9E3779B9u;
-
 
     std::vector<ThunderSample> thunderSamples;
     size_t nextThunderIdx = 0;
@@ -65,7 +65,7 @@ struct AudioSystem::Impl {
         uint32_t w = writeIdx.load(std::memory_order_relaxed);
         uint32_t next = (w + 1u) % MAX_PENDING_EVENTS;
         if (next == readIdx.load(std::memory_order_acquire)) {
-            return; // kolejka pe³na — pomiñ zamiast blokowaæ
+            return; // kolejka peÅ‚na â€” pomiÅ„ zamiast blokowaÄ‡
         }
         ring[w] = ev;
         writeIdx.store(next, std::memory_order_release);
@@ -86,8 +86,21 @@ struct AudioSystem::Impl {
                     v.age       = 0.0f;
                     v.intensity = std::max(ev.intensity, 0.5f);
                     v.rng       = synthRng ^ (v.rng + 0x27D4EB2Du);
+                    v.sample    = nullptr;
+                    v.cursor    = 0;
+
                     switch (ev.type) {
-                        case AudioEventType::Thunder:      v.duration = 1.6f;  break;
+                        case AudioEventType::Thunder: {
+                            if (!thunderSamples.empty()) {
+                                v.sample   = &thunderSamples[nextThunderIdx % thunderSamples.size()];
+                                ++nextThunderIdx;
+                                v.cursor   = 0;
+                                v.duration = static_cast<float>(v.sample->frames) / 48000.0f;
+                            } else {
+                                v.duration = 1.6f;
+                            }
+                            break;
+                        }
                         case AudioEventType::CoilZap:      v.duration = 0.22f; break;
                         case AudioEventType::DialClick:    v.duration = 0.04f; break;
                         case AudioEventType::Pickup:       v.duration = 0.18f; break;
@@ -116,11 +129,11 @@ struct AudioSystem::Impl {
         const double beatPeriod = 60.0 / (bpm < 40.0f ? 40.0 : (bpm > 190.0f ? 190.0 : bpm));
 
         for (ma_uint32 i = 0; i < frameCount; ++i) {
-            float mix = 0.0f;
-            float mixL = 0.0f;   // <--- TU
-            float mixR = 0.0f;   // <--- TU
+            float mix  = 0.0f;
+            float mixL = 0.0f;
+            float mixR = 0.0f;
 
-            // 1. PrzydŸwiêk cewek (50 Hz + lekka harmoniczna)
+            // 1. PrzydÅºwiÄ™k cewek (50 Hz + lekka harmoniczna)
             if (humLevel > 0.001f) {
                 double s50  = std::sin(impl->humPhase);
                 double s150 = std::sin(impl->humPhase * 3.0);
@@ -129,7 +142,7 @@ struct AudioSystem::Impl {
                 if (impl->humPhase > 6.283185307179586) impl->humPhase -= 6.283185307179586;
             }
 
-            // 2. Têtno gdy wróg blisko
+            // 2. TÄ™tno gdy wrÃ³g blisko
             if (threat > 0.05f) {
                 impl->heartbeatTimer += dt;
                 if (impl->heartbeatTimer >= beatPeriod) {
@@ -144,8 +157,6 @@ struct AudioSystem::Impl {
                 }
             }
 
-
-
             // 3. Zdarzenia jednorazowe
             for (auto& v : impl->voices) {
                 if (v.type == AudioEventType::None) continue;
@@ -153,6 +164,27 @@ struct AudioSystem::Impl {
                     v.delayLeft -= dt;
                     continue;
                 }
+
+                if (v.type == AudioEventType::Thunder && v.sample != nullptr) {
+                    if (v.cursor < v.sample->frames) {
+                        const float* frame = &v.sample->pcm[static_cast<size_t>(v.cursor) * 2];
+                        float gain = v.intensity * 0.9f;
+                        mixL += frame[0] * gain;
+                        mixR += frame[1] * gain;
+                        ++v.cursor;
+                        if (v.cursor >= v.sample->frames) {
+                            v.type = AudioEventType::None;
+                            v.sample = nullptr;
+                            v.cursor = 0;
+                        }
+                    } else {
+                        v.type = AudioEventType::None;
+                        v.sample = nullptr;
+                        v.cursor = 0;
+                    }
+                    continue;
+                }
+
                 v.age += dt;
                 if (v.age >= v.duration) {
                     v.type = AudioEventType::None;
@@ -165,21 +197,8 @@ struct AudioSystem::Impl {
 
                 switch (v.type) {
                     case AudioEventType::Thunder: {
-                        if (v.sample != nullptr && v.cursor < v.sample->frames) {
-                            const float* frame = &v.sample->pcm[static_cast<size_t>(v.cursor) * 2];
-                            float gain = v.intensity * 0.9f;
-                            mixL += frame[0] * gain;
-                            mixR += frame[1] * gain;
-                            ++v.cursor;
-                            if (v.cursor >= v.sample->frames) {
-                                v.type = AudioEventType::None;
-                                v.sample = nullptr;
-                            }
-                        } else if (v.sample == nullptr) {
-                            // prosty fallback gdy nie ma plików WAV
-                            float n = nextNoise(v.rng);
-                            mix += n * env * v.intensity * 0.35f;
-                        }
+                        // fallback gdy nie udaÅ‚o siÄ™ wczytaÄ‡ plikÃ³w WAV
+                        mix += n * env * v.intensity * 0.35f;
                         break;
                     }
                     case AudioEventType::CoilZap: {
@@ -210,12 +229,14 @@ struct AudioSystem::Impl {
                 }
             }
 
-            if (isMuted) mix = 0.0f;
-            // Miêkkie ograniczenie, ¿eby nie przesterowaæ
-            mix = std::tanh(mix);
-
-            out[i * 2 + 0] = mix;
-            out[i * 2 + 1] = mix;
+            float left  = mixL + mix;
+            float right = mixR + mix;
+            if (isMuted) {
+                left  = 0.0f;
+                right = 0.0f;
+            }
+            out[i * 2 + 0] = std::tanh(left);
+            out[i * 2 + 1] = std::tanh(right);
         }
     }
 };
@@ -262,13 +283,19 @@ bool AudioSystem::init() {
 
     for (const char* p : paths) {
         ThunderSample s;
-        if (loadWavStereo48k(p, s)) {
-            std::printf("[Audio] Loaded %s (%llu frames)\n", p, static_cast<unsigned long long>(s.frames));
+        bool ok = loadWavStereo48k(p, s);
+        std::printf("[Audio] %s: %s (%llu frames)\n",
+                    ok ? "LOADED" : "FAILED", p, static_cast<unsigned long long>(s.frames));
+        if (FILE* f = std::fopen("audio_debug.txt", "a")) {
+            std::fprintf(f, "[Audio] %s: %s (%llu frames)\n",
+                         ok ? "LOADED" : "FAILED", p, static_cast<unsigned long long>(s.frames));
+            std::fclose(f);
+        }
+        if (ok) {
             impl->thunderSamples.push_back(std::move(s));
-        } else {
-            std::printf("[Audio] FAILED to load %s\n", p);
         }
     }
+    std::fflush(stdout);
 
     if (ma_device_init(nullptr, &cfg, &impl->device) != MA_SUCCESS) {
         delete impl;
