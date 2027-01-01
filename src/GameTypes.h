@@ -272,7 +272,9 @@ struct WallSegment {
     bool neverCutaway = false;
     bool hasFenceSpikes = false;
     bool isIronFence = false;
-    float cutFactor = 0.0f; // 0 = full 3.5m height, 1 = 0.52m cutaway
+    float cutFactor = 0.0f;
+    float baseY = 0.0f;
+    float height = WALL_HEIGHT;
 };
 
 struct WorldDoor {

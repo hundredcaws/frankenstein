@@ -26,8 +26,8 @@ public:
     glm::vec3 playerStartPos{-8.5f, 0.0f, 24.5f};
     glm::vec3 towerCenter{20.0f, 0.0f, -11.0f};
     float towerRadius = 5.4f;
-    glm::vec3 slabPos{-1.0f, 0.0f, -29.0f};
-    glm::vec3 switchPos{-6.5f, 0.0f, -24.5f};
+    glm::vec3 slabPos{-1.0f, 2.0f, -29.0f};
+    glm::vec3 switchPos{-6.5f, 2.0f, -24.5f};
 
     void build();
 
@@ -57,7 +57,8 @@ private:
                      uint32_t tex, glm::vec3 tint,
                      bool alwaysCut = false, bool neverCut = false,
                      bool fenceSpikes = false, bool ironFence = false,
-                     const std::vector<DoorOpening>& openings = {});
+                     const std::vector<DoorOpening>& openings = {},
+                     float baseY = 0.0f, float height = WALL_HEIGHT);
     void addGrave(glm::vec3 pos, bool marked, ItemType loot);
     void addDitch(glm::vec3 pos, float yaw, glm::vec3 sc = {1.0f, 1.0f, 1.0f});
     void addPickup(ItemType item, glm::vec3 pos);
