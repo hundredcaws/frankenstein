@@ -385,8 +385,8 @@ void GameLogic::updateMovement(GameState& s, const InputState& in, float dt) {
     s.playerPos += s.playerVel * dt;
     resolveCollisions(s, s.playerPos, 0.36f, s.playerJumpY >= 0.08f);
 
-  //  glm::vec3 actualDisp = s.playerPos - beforePos;
- //   actualDisp.y = 0.0f;
+    glm::vec3 actualDisp = s.playerPos - beforePos;
+   actualDisp.y = 0.0f;
     // Enforce spiral stair step climb limit & balcony edge guard inside Wieza Piorunow!
     float probeY = s.world.surfaceHeightAt(s.playerPos.x, s.playerPos.z);
     if (std::abs(probeY - s.playerBaseY) > 0.65f && s.playerGrounded) {
