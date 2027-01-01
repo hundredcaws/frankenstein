@@ -1296,16 +1296,51 @@ void FrankensteinApp::buildSceneDraws(float dt) {
 
     // 3. Dynamic Diablo-style Wall Cutaway
     float blendRate = 1.0f - std::exp(-12.0f * std::max(dt, 0.001f));
-    auto shouldCutAt = [&](glm::vec3 p, float halfSpan) -> bool {
-        float dx = p.x - game.playerPos.x, dz = p.z - game.playerPos.z;
-        float fwdCam = (dx + dz) * 0.7071f;
-        float latCam = std::abs((dx - dz) * 0.7071f);
-        return (fwdCam > -1.0f && fwdCam < 10.5f && latCam < (5.2f + halfSpan));
+
+    // Exact ray-plane occlusion: ONLY cut walls strictly between player (+1.6m bubble) and camera (+X, +Z)!
+    auto shouldCutWall = [&](const fk::WallSegment& ws) -> bool {
+        if (ws.baseY + ws.height < game.playerBaseY + 0.5f) return false; // lower story foundation never blocks 2nd floor!
+        const float px = game.playerPos.x, pz = game.playerPos.z;
+        const float margin = 2.1f;
+        if (ws.isHorizontal) {
+            float dz = ws.pos.z - pz;
+            if (dz <= 0.15f || dz > 5.8f) return false; // NEVER cut walls behind (North of) the player!
+            float rayX = px + dz; // camera ray goes (+16, +14.5, +16) -> dx == dz
+            float halfL = ws.length * 0.5f;
+            return (rayX >= ws.pos.x - halfL - margin && rayX <= ws.pos.x + halfL + margin);
+        } else {
+            float dx = ws.pos.x - px;
+            if (dx <= 0.15f || dx > 5.8f) return false; // NEVER cut walls behind (West of) the player!
+            float rayZ = pz + dx;
+            float halfL = ws.length * 0.5f;
+            return (rayZ >= ws.pos.z - halfL - margin && rayZ <= ws.pos.z + halfL + margin);
+        }
+    };
+
+    auto shouldCutDoor = [&](const fk::WorldDoor& wd) -> bool {
+        if (wd.pos.y + 3.5f < game.playerBaseY + 0.5f) return false;
+        const float px = game.playerPos.x, pz = game.playerPos.z;
+        if (wd.isHorizontal) {
+            float dz = wd.pos.z - pz;
+            if (dz <= 0.15f || dz > 5.8f) return false;
+            return std::abs((px + dz) - wd.pos.x) < 3.0f;
+        } else {
+            float dx = wd.pos.x - px;
+            if (dx <= 0.15f || dx > 5.8f) return false;
+            return std::abs((pz + dx) - wd.pos.z) < 3.0f;
+        }
+    };
+
+    auto shouldCutTower = [&](glm::vec3 tp) -> bool {
+        const float px = game.playerPos.x, pz = game.playerPos.z;
+        float fwd = ((tp.x - px) + (tp.z - pz)) * 0.7071f;
+        float lat = std::abs(((tp.x - px) - (tp.z - pz)) * 0.7071f);
+        return (tp.x > px - 1.2f && tp.z > pz - 1.2f && fwd > 0.2f && fwd < 6.8f && lat < 3.2f);
     };
 
     for (auto& ws : game.world.walls) {
         if (!inRangePt(ws.pos.x, ws.pos.z, ws.length * 0.5f + 2.0f)) continue;
-        float tgt = ws.alwaysCutaway ? 1.0f : (ws.neverCutaway ? 0.0f : (shouldCutAt(ws.pos, ws.length * 0.45f) ? 1.0f : 0.0f));
+        float tgt = ws.alwaysCutaway ? 1.0f : (ws.neverCutaway ? 0.0f : (shouldCutWall(ws) ? 1.0f : 0.0f));
         ws.cutFactor = glm::mix(ws.cutFactor, tgt, blendRate);
 
         if (ws.isIronFence) {
@@ -1319,7 +1354,8 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         bool useCut = (ws.cutFactor >= 0.5f);
         fk::MeshId segMesh = useCut ? fk::MESH_WALL_CUTAWAY : fk::MESH_WALL_FULL;
         float flags = static_cast<float>(static_cast<int>(fk::MAT_FLAG_WORLD_UV) | (useCut ? static_cast<int>(fk::MAT_FLAG_CUTAWAY) : 0));
-        float sy = useCut ? 1.0f : glm::mix(1.0f, 0.25f, ws.cutFactor * 2.0f);
+        float baseScaleY = ws.height / fk::WALL_HEIGHT;
+        float sy = useCut ? 1.0f : (baseScaleY * glm::mix(1.0f, 0.25f, ws.cutFactor * 2.0f));
         opaqueDraws.push_back({ segMesh,
             makePC(makeTransform(ws.pos, ws.yaw, {ws.length, sy, 1.0f}),
                    glm::vec4(ws.tint, 1.0f), glm::vec4(0,0,0, static_cast<float>(ws.texLayer)),
@@ -1328,16 +1364,15 @@ void FrankensteinApp::buildSceneDraws(float dt) {
 
         if (ws.hasFenceSpikes && !useCut) {
             opaqueDraws.push_back({ fk::MESH_FENCE_SPIKES,
-                makePC(makeTransform(ws.pos + glm::vec3(0, fk::WALL_HEIGHT * sy + 0.12f, 0), ws.yaw, {ws.length, 1.0f, 1.0f}),
+                makePC(makeTransform(ws.pos + glm::vec3(0, ws.height + 0.12f, 0), ws.yaw, {ws.length, 1.0f, 1.0f}),
                        {0.55f,0.58f,0.64f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.42f, 0.92f),
                 true, true });
         }
     }
 
-    // 4. Doors & Archways
     for (auto& wd : game.world.doors) {
         if (!inRangePt(wd.pos.x, wd.pos.z, 3.0f)) continue;
-        float tgt = wd.alwaysCutaway ? 1.0f : (wd.neverCutaway ? 0.0f : (shouldCutAt(wd.pos, 1.5f) ? 1.0f : 0.0f));
+        float tgt = wd.alwaysCutaway ? 1.0f : (wd.neverCutaway ? 0.0f : (shouldCutDoor(wd) ? 1.0f : 0.0f));
         wd.cutFactor = glm::mix(wd.cutFactor, tgt, blendRate);
         bool isCut = (wd.cutFactor >= 0.5f);
 
@@ -1479,8 +1514,8 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             case fk::PropType::BanquetTable:
                 opaqueDraws.push_back({ fk::MESH_BANQUET_TABLE, makePC(m, {0.42f,0.25f,0.16f,1}, {0,0,0,fk::TEX_WOOD_PLANKS}, 1.25f, 0.0f) });
                 break;
-            case fk::PropType::Watchtower: {
-                float tgt = pr.alwaysCutaway ? 1.0f : (shouldCutAt(pr.pos, 1.8f) ? 1.0f : 0.0f);
+case fk::PropType::Watchtower: {
+                float tgt = pr.alwaysCutaway ? 1.0f : (shouldCutTower(pr.pos) ? 1.0f : 0.0f);
                 pr.cutFactor = glm::mix(pr.cutFactor, tgt, blendRate);
                 float sy = glm::mix(1.0f, 0.22f, pr.cutFactor);
                 opaqueDraws.push_back({ fk::MESH_WATCHTOWER,
