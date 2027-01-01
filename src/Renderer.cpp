@@ -589,7 +589,7 @@ void FrankensteinApp::clearOffscreenDefaults() {
 void FrankensteinApp::createOffscreenTargets() {
     uint32_t w = std::max(1u, width), h = std::max(1u, height);
     ssaoWidth = std::max(1u, w / 2); ssaoHeight = std::max(1u, h / 2);
-    reflectWidth = w; reflectHeight = h;
+    reflectWidth = std::max(1u, w / 2); reflectHeight = std::max(1u, h / 2);
     createImage2D(prepassNormalRT, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     createImage2D(prepassDepthRT, w, h, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     createImage2D(ssaoRT, ssaoWidth, ssaoHeight, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1108,7 +1108,11 @@ void FrankensteinApp::updateFrameUBO(uint32_t frameIdx, float dt) {
 
     glm::mat4 view = glm::lookAt(camPos, target, glm::vec3(0.0f, 1.0f, 0.0f));
     glm::mat4 proj = glm::orthoRH(-halfW, halfW, -halfH, halfH, 1.0f, 75.0f); proj[1][1] *= -1.0f;
-    glm::mat4 refView = glm::lookAt(glm::vec3(camPos.x, -camPos.y, camPos.z), glm::vec3(target.x, -target.y, target.z), glm::vec3(0.0f, 1.0f, 0.0f));
+  float mirrorY = (game.playerBaseY > 1.2f) ? 2.0f : 0.0f;
+    glm::mat4 refView = glm::lookAt(
+        glm::vec3(camPos.x, 2.0f * mirrorY - camPos.y, camPos.z),
+        glm::vec3(target.x, 2.0f * mirrorY - target.y, target.z),
+        glm::vec3(0.0f, 1.0f, 0.0f));
     glm::mat4 refViewProj = proj * refView;
 
     // Texel-snapped directional moonlight shadow following the player seamlessly across the whole world

@@ -182,11 +182,10 @@ void GameLogic::updateZoneTracking(GameState& s) {
 }
 
 void GameLogic::resolveCollisions(GameState& s, glm::vec3& pos, float radius, bool airborne) {
-    // 1. World boundary clamp
     pos.x = glm::clamp(pos.x, WORLD_MIN_X + 1.0f + radius, WORLD_MAX_X - 1.0f - radius);
     pos.z = glm::clamp(pos.z, WORLD_MIN_Z + 1.0f + radius, WORLD_MAX_Z - 1.0f - radius);
 
-    // 2. Wieza Piorunow circular central pillar & curved outer shell
+    // 1. Wieza Piorunow circular central pillar, curved outer shell & upper balcony gate
     glm::vec2 twOff = glm::vec2(pos.x, pos.z) - glm::vec2(s.world.towerCenter.x, s.world.towerCenter.z);
     float twDist = glm::length(twOff);
     if (twDist < s.world.towerRadius + 0.55f) {
@@ -198,8 +197,8 @@ void GameLogic::resolveCollisions(GameState& s, glm::vec3& pos, float radius, bo
         float innerMaxR = s.world.towerRadius - 0.55f - radius;
         float outerMinR = s.world.towerRadius + 0.35f + radius;
         if (twDist > innerMaxR && twDist < outerMinR) {
-            bool southGate = (twOff.y > 0.0f && std::abs(twOff.x) < 1.35f);
-            bool westBridge = (twOff.x < 0.0f && std::abs(twOff.y) < 1.35f && s.playerBaseY > 1.25f);
+            bool southGate = (twOff.y > 0.0f && std::abs(twOff.x) < 1.25f && s.playerBaseY < 0.8f);
+            bool westBridge = (twOff.x < 0.0f && std::abs(twOff.y) < 1.25f && s.playerBaseY > 1.4f);
             if (!southGate && !westBridge) {
                 glm::vec2 dir = twOff / std::max(twDist, 1e-4f);
                 float pushR = (twDist < s.world.towerRadius) ? innerMaxR : outerMinR;
@@ -209,19 +208,16 @@ void GameLogic::resolveCollisions(GameState& s, glm::vec3& pos, float radius, bo
         }
     }
 
-    // 3. Elevated Lightning Bridge side parapets (keep player on deck at x [7.5 .. 14.8])
-    if (pos.x >= 7.6f && pos.x <= 15.0f && pos.z >= -13.6f && pos.z <= -8.4f) {
-        pos.z = glm::clamp(pos.z, -13.2f + 0.30f + radius, -8.8f - 0.30f - radius);
+    // 2. Elevated Lightning Bridge side parapets
+    if (pos.x >= 7.5f && pos.x <= 14.8f && pos.z >= -13.6f && pos.z <= -8.4f && s.playerBaseY > 1.2f) {
+        pos.z = glm::clamp(pos.z, -13.0f + 0.30f + radius, -9.0f - 0.30f - radius);
     }
 
-    // 4. Moat & Bridge collisions (cannot step off bridges into deep moat!)
+    // 3. Moat & Bridge collisions
     bool onBridge = s.world.isOnBridge(pos.x, pos.z);
     if (onBridge) {
-        if (pos.z > 32.0f) { // South Gatehouse Bridge
-            pos.x = glm::clamp(pos.x, -11.55f + radius, -6.45f - radius);
-        } else { // NW West Bridge
-            pos.z = glm::clamp(pos.z, -26.55f + radius, -21.45f - radius);
-        }
+        if (pos.z > 32.0f) pos.x = glm::clamp(pos.x, -11.55f + radius, -6.45f - radius);
+        else               pos.z = glm::clamp(pos.z, -26.55f + radius, -21.45f - radius);
     } else {
         for (const auto& fl : s.world.floors) {
             if (!fl.isMoat) continue;
@@ -237,8 +233,9 @@ void GameLogic::resolveCollisions(GameState& s, glm::vec3& pos, float radius, bo
         }
     }
 
-    // 5. Wall Segments (AABB vs circle)
+    // 4. Wall Segments (height-aware for ground & 2nd floor!)
     for (const auto& w : s.world.walls) {
+        if (s.playerBaseY + 1.5f < w.baseY || s.playerBaseY > w.baseY + w.height - 0.2f) continue;
         float hx = (w.isHorizontal ? w.length * 0.5f : w.thickness * 0.5f) + radius;
         float hz = (w.isHorizontal ? w.thickness * 0.5f : w.length * 0.5f) + radius;
         float dx = pos.x - w.pos.x, dz = pos.z - w.pos.z;
@@ -248,11 +245,12 @@ void GameLogic::resolveCollisions(GameState& s, glm::vec3& pos, float radius, bo
         }
     }
 
-    // 6. Closed / Locked / Cracked Doors
+    // 5. Closed / Locked / Cracked Doors (height-aware!)
     for (const auto& d : s.world.doors) {
         if (d.state == DoorState::Open) continue;
-        float hx = (d.isHorizontal ? DOOR_HALF_W : 0.30f) + radius;
-        float hz = (d.isHorizontal ? 0.30f : DOOR_HALF_W) + radius;
+        if (std::abs(s.playerBaseY - d.pos.y) > 1.4f) continue;
+        float hx = (d.isHorizontal ? DOOR_HALF_W : 0.32f) + radius;
+        float hz = (d.isHorizontal ? 0.32f : DOOR_HALF_W) + radius;
         float dx = pos.x - d.pos.x, dz = pos.z - d.pos.z;
         if (std::abs(dx) < hx && std::abs(dz) < hz) {
             if ((hx - std::abs(dx)) < (hz - std::abs(dz))) pos.x = d.pos.x + ((dx >= 0.0f) ? hx : -hx);
@@ -260,7 +258,7 @@ void GameLogic::resolveCollisions(GameState& s, glm::vec3& pos, float radius, bo
         }
     }
 
-    // 7. World Props
+    // 6. World Props (height-aware)
     for (const auto& p : s.world.props) {
         if (p.type == PropType::Ditch) {
             if (airborne) continue;
@@ -286,6 +284,7 @@ void GameLogic::resolveCollisions(GameState& s, glm::vec3& pos, float radius, bo
             continue;
         }
         if (!p.collides || p.radius <= 0.0f) continue;
+        if (p.type != PropType::Watchtower && std::abs(s.playerBaseY - p.pos.y) > 1.5f) continue;
         glm::vec2 d(pos.x - p.pos.x, pos.z - p.pos.z);
         float dist = glm::length(d), minD = p.radius + radius;
         if (dist < minD) {
@@ -386,8 +385,21 @@ void GameLogic::updateMovement(GameState& s, const InputState& in, float dt) {
     s.playerPos += s.playerVel * dt;
     resolveCollisions(s, s.playerPos, 0.36f, s.playerJumpY >= 0.08f);
 
-    glm::vec3 actualDisp = s.playerPos - beforePos;
-    actualDisp.y = 0.0f;
+  //  glm::vec3 actualDisp = s.playerPos - beforePos;
+ //   actualDisp.y = 0.0f;
+    // Enforce spiral stair step climb limit & balcony edge guard inside Wieza Piorunow!
+    float probeY = s.world.surfaceHeightAt(s.playerPos.x, s.playerPos.z);
+    if (std::abs(probeY - s.playerBaseY) > 0.65f && s.playerGrounded) {
+        // Slide-test X and Z independently along the step edge instead of teleporting up/down!
+        glm::vec3 tryX(s.playerPos.x, 0.0f, beforePos.z);
+        glm::vec3 tryZ(beforePos.x, 0.0f, s.playerPos.z);
+        float yX = s.world.surfaceHeightAt(tryX.x, tryX.z);
+        float yZ = s.world.surfaceHeightAt(tryZ.x, tryZ.z);
+        if (std::abs(yX - s.playerBaseY) <= 0.65f) { s.playerPos = tryX; probeY = yX; }
+        else if (std::abs(yZ - s.playerBaseY) <= 0.65f) { s.playerPos = tryZ; probeY = yZ; }
+        else { s.playerPos = beforePos; probeY = s.playerBaseY; }
+    }
+    s.playerBaseY += (probeY - s.playerBaseY) * std::min(1.0f, dt * 16.0f);
     float actualSpeedNorm = glm::clamp(glm::length(actualDisp) / std::max(dt * 5.8f, 0.001f), 0.0f, 1.0f);
     s.playerMoving = (actualSpeedNorm > 0.08f);
 
@@ -406,8 +418,8 @@ void GameLogic::updateMovement(GameState& s, const InputState& in, float dt) {
     float tgtLean = glm::clamp(actualSpeedNorm * 0.075f + fwdAccel * 0.0028f, -0.07f, 0.13f);
     s.moveLean = glm::mix(s.moveLean, tgtLean, 1.0f - std::exp(-10.0f * dt));
 
-    float tgtBaseY = s.world.surfaceHeightAt(s.playerPos.x, s.playerPos.z);
-    s.playerBaseY += (tgtBaseY - s.playerBaseY) * std::min(1.0f, dt * 14.0f);
+ //   float tgtBaseY = s.world.surfaceHeightAt(s.playerPos.x, s.playerPos.z);
+  //  s.playerBaseY += (tgtBaseY - s.playerBaseY) * std::min(1.0f, dt * 14.0f);
 
     if (s.playerGrounded) {
         bool onPillar = false;
@@ -437,7 +449,14 @@ void GameLogic::updateMovement(GameState& s, const InputState& in, float dt) {
 void GameLogic::updateAutoPickup(GameState& s) {
     for (auto& pk : s.world.pickups) {
         if (pk.collected) continue;
-        if (glm::distance(glm::vec2(s.playerPos.x, s.playerPos.z), glm::vec2(pk.pos.x, pk.pos.z)) < 1.25f) {
+        if (glm::distance(glm::vec2(s.playerPos.x, s.playerPos.z), glm::vec2(pk.pos.x, pk.pos.z)) < 1.25f &&
+            std::abs(s.playerBaseY - pk.pos.y) < 1.3f) {
+            pk.collected = true;
+            bool dupTool = (pk.item == ItemType::Spade && s.hasSpade) ||
+                           (pk.item == ItemType::Pickaxe && s.hasPickaxe) ||
+                           (pk.item == ItemType::Lamp && s.hasLamp) ||
+                           (pk.item == ItemType::Fuse && s.hasFuse);
+            if (!dupTool) addItem(s, pk.item);) {
             pk.collected = true; addItem(s, pk.item); startAnim(s, PlayerAnim::Pickup, 0.46f, pk.item);
             s.emitAudio(AudioEventType::Pickup, 1.0f);
             spawnBurst(s, pk.pos + glm::vec3(0, 0.3f, 0), isOrganItem(pk.item) ? glm::vec4(0.42f,1,0.72f,0.95f) : glm::vec4(1,0.86f,0.42f,0.95f), 18, 3, 1.8f);
@@ -980,7 +999,7 @@ void GameLogic::update(GameState& s, const InputState& in, float dt) {
             {-17.0f, 0.0f,   2.5f }, // 3. Dungeon Chasm Tunnel
             { 31.0f, 0.0f, -26.0f }, // 4. Cmentarz Rodu Frankenstein
             { 20.0f, 0.0f,  -7.5f }, // 5. Wieza Piorunow (Spiral Tower)
-            { -2.0f, 0.0f, -21.0f }  // 6. Laboratorium Glowne Finale
+            { -2.0f, 2.0f, -21.0f }  // 6. Laboratorium Glowne Finale
         };
         const char* names[6] = {
             "WARP 1/6: Forecastle & South Gatehouse",
@@ -1006,6 +1025,8 @@ void GameLogic::update(GameState& s, const InputState& in, float dt) {
         s.playerPos = targets[warpIdx];
         s.safeCheckpoint = s.playerPos;
         s.playerBaseY = s.world.surfaceHeightAt(s.playerPos.x, s.playerPos.z);
+        s.playerPos.y = 0.0f; // vertical offset is stored in playerBaseY
+
         s.playerJumpY = s.playerJumpVel = 0.0f; s.playerGrounded = true;
         updateZoneTracking(s);
         pushToast(s, names[warpIdx], 3.4f);
