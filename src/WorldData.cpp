@@ -194,7 +194,7 @@ void WorldData::build() {
     addPickup(2, 5, ItemType::Lamp, {0,0,-1.4f});
     rooms[roomId(2,5)].props.push_back({ PropType::Gravestone, {-3.8f,0,-3.0f}, 0.14f, {1,1,1}, true, 0.38f });
     rooms[roomId(2,5)].props.push_back({ PropType::Gravestone, { 3.8f,0,-3.0f}, -0.12f, {1,1,1}, true, 0.38f });
-    addDitch(2, 5, {2.5f,0,1.8f}, 0, {1.05f,1,1});
+    addDitch(2, 5, {3.1f,0,2.2f}, 0, {1.0f,1,1.0f});
 
     addGrave(3, 5, {-2.4f,0,-1.8f}, true, ItemType::KeyIron); addGrave(3, 5, {2.8f,0,-1.8f}, false, ItemType::None);
     addGrave(3, 5, {-2.4f,0,2.4f}, false, ItemType::None); addGrave(3, 5, {2.8f,0,2.4f}, false, ItemType::None);
@@ -211,11 +211,11 @@ void WorldData::build() {
     rooms[roomId(2,4)].props.push_back({ PropType::Brazier, { 2.4f,0,-3.9f}, 0, {1.1f,1.1f,1.1f}, true, 0.48f });
     rooms[roomId(2,4)].lights.push_back({ {-2.4f,1.65f,-3.9f}, {1,0.56f,0.16f}, 5.6f, 11.0f, 2.4f });
     rooms[roomId(2,4)].lights.push_back({ { 2.4f,1.65f,-3.9f}, {1,0.56f,0.16f}, 5.6f, 11.0f, 2.6f });
-    addGrave(1, 4, {-3.2f,0,-2.4f}, false, ItemType::None); addGrave(1, 4, {3.0f,0,-2.4f}, false, ItemType::None); addDitch(1, 4, {0,0,1.6f}, 0, {1.15f,1,1.05f});
+    addGrave(1, 4, {-3.2f,0,-2.4f}, false, ItemType::None); addGrave(1, 4, {3.0f,0,-2.4f}, false, ItemType::None); addDitch(1, 4, {2.7f,0,1.8f}, 0, {1.05f,1,1.0f});
     addGrave(3, 4, {-3.4f,0,-1.8f}, false, ItemType::None); addGrave(3, 4, {0,0,-1.8f}, false, ItemType::None); addGrave(3, 4, {3.4f,0,-1.8f}, false, ItemType::None);
     rooms[roomId(4,4)].props.push_back({ PropType::Rubble, {-1.8f,0,-3.8f}, 0.4f, {1.1f,1.1f,1.1f}, false, 0 });
     rooms[roomId(4,4)].props.push_back({ PropType::Rubble, { 1.9f,0,-3.7f}, -0.6f, {1.2f,1.2f,1.2f}, false, 0 });
-    addDitch(4, 4, {0,0,-1.5f}, 0, {1.1f,1,1}); addDitch(5, 4, {0,0,1.4f}, 0, {1.1f,1,1});
+    addDitch(4, 4, {0,0,-1.5f}, 0, {1.1f,1,1}); addDitch(5, 4, {0.0f,0,-1.6f}, 0, {1.0f,1,1.0f});
 
     addPickup(3, 3, ItemType::KeyAmber, {0,0,-1.8f}); addPickup(4, 3, ItemType::KeyEmerald, {2.2f,0,-1.6f});
     addPickup(5, 3, ItemType::Elixir, {-2.4f,0,1.5f}); addPickup(3, 2, ItemType::KeySapphire, {3.1f,0,-1.8f});

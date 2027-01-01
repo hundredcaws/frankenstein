@@ -1,4 +1,5 @@
 #include "Renderer.h"
+#include "SkeletonAnimData.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
@@ -7,7 +8,6 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include "SkeletonAnimData.h"
 
 #if defined(_WIN32)
 constexpr uint32_t FK_KEY_TAB = VK_TAB;
@@ -501,7 +501,8 @@ void FrankensteinApp::clearOffscreenDefaults() {
 void FrankensteinApp::createOffscreenTargets() {
     uint32_t w = std::max(1u, width), h = std::max(1u, height);
     ssaoWidth = std::max(1u, w / 2); ssaoHeight = std::max(1u, h / 2);
-    reflectWidth = std::max(1u, w / 2); reflectHeight = std::max(1u, h / 2);
+    // Pełna rozdzielczość odbić planarnych — ostra woda w każdej komnacie (pass działa tylko gdy roomHasPuddle == true i quality < Fast)
+    reflectWidth = w; reflectHeight = h;
     createImage2D(prepassNormalRT, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     createImage2D(prepassDepthRT, w, h, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     createImage2D(ssaoRT, ssaoWidth, ssaoHeight, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1114,63 +1115,44 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         glm::vec3 skirtScale(rw / float(fk::ROOM_W), 1.0f, rd / float(fk::ROOM_D));
         opaqueDraws.push_back({ fk::MESH_DIORAMA_SKIRT, makePC(makeTransform({0,0,0}, 0.0f, skirtScale), {0.38f,0.36f,0.42f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.95f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.1f), false, false });
 
-        // 2D greedy merging of identical adjacent floor tiles (168 -> ~1..9 draw calls)
         bool hasRoyalCarpet = (r.id == fk::WorldData::roomId(2,3) || r.id == fk::WorldData::roomId(3,3) || r.id == fk::WorldData::roomId(2,2));
         int tilesX = std::max(1, static_cast<int>(std::round(rw)));
         int tilesZ = std::max(1, static_cast<int>(std::round(rd)));
         struct FloorCell { bool valid = true; bool used = false; float tex = 0.0f; glm::vec3 tint{1.0f}; float rough = 0.95f; };
         std::vector<FloorCell> grid(static_cast<size_t>(tilesX * tilesZ));
-        for (int z = 0; z < tilesZ; ++z) {
-            for (int x = 0; x < tilesX; ++x) {
-                FloorCell& c = grid[static_cast<size_t>(z * tilesX + x)];
-                float wx = r.minX + (x + 0.5f), wz = r.minZ + (z + 0.5f);
-                for (const auto& pr : r.props) {
-                    if (pr.type == fk::PropType::AbyssGap && std::abs(wx - pr.pos.x) < pr.scale.x * 0.47f && std::abs(wz - pr.pos.z) < pr.scale.z * 0.47f) {
-                        c.valid = false; break;
-                    }
-                }
-                if (!c.valid) continue;
-                c.tex = floorTex;
-                c.tint = floorTint;
-                c.rough = (c.tex == static_cast<float>(fk::TEX_WOOD_PLANKS)) ? 1.25f : 0.95f;
-                if (r.zone == fk::ZoneType::Graveyard && (std::abs(wx) < 1.6f || std::abs(wz) < 1.5f)) {
-                    c.tex = fk::TEX_FLAGSTONE; c.tint = {0.86f, 0.90f, 0.98f}; c.rough = 0.95f;
-                } else if (hasRoyalCarpet && (std::abs(wx) < 1.35f || std::abs(wz) < 1.25f)) {
-                    c.tex = fk::TEX_FABRIC; c.tint = {0.48f, 0.08f, 0.11f}; c.rough = 1.15f;
-                }
+        for (int z = 0; z < tilesZ; ++z) for (int x = 0; x < tilesX; ++x) {
+            FloorCell& c = grid[static_cast<size_t>(z * tilesX + x)];
+            float wx = r.minX + (x + 0.5f), wz = r.minZ + (z + 0.5f);
+            for (const auto& pr : r.props) {
+                if (pr.type == fk::PropType::AbyssGap && std::abs(wx - pr.pos.x) < pr.scale.x * 0.47f && std::abs(wz - pr.pos.z) < pr.scale.z * 0.47f) { c.valid = false; break; }
             }
+            if (!c.valid) continue;
+            c.tex = floorTex; c.tint = floorTint;
+            c.rough = (c.tex == static_cast<float>(fk::TEX_WOOD_PLANKS)) ? 1.25f : 0.95f;
+            if (r.zone == fk::ZoneType::Graveyard && (std::abs(wx) < 1.6f || std::abs(wz) < 1.5f)) { c.tex = fk::TEX_FLAGSTONE; c.tint = {0.86f, 0.90f, 0.98f}; c.rough = 0.95f; }
+            else if (hasRoyalCarpet && (std::abs(wx) < 1.35f || std::abs(wz) < 1.25f)) { c.tex = fk::TEX_FABRIC; c.tint = {0.48f, 0.08f, 0.11f}; c.rough = 1.15f; }
         }
         auto sameCell = [](const FloorCell& a, const FloorCell& b) {
             return b.valid && !b.used && a.tex == b.tex && a.rough == b.rough &&
                    std::abs(a.tint.r - b.tint.r) < 1e-4f && std::abs(a.tint.g - b.tint.g) < 1e-4f && std::abs(a.tint.b - b.tint.b) < 1e-4f;
         };
-        for (int z = 0; z < tilesZ; ++z) {
-            for (int x = 0; x < tilesX; ++x) {
-                const FloorCell& seed = grid[static_cast<size_t>(z * tilesX + x)];
-                if (!seed.valid || seed.used) continue;
-                int w = 1;
-                while (x + w < tilesX && sameCell(seed, grid[static_cast<size_t>(z * tilesX + x + w)])) ++w;
-                int h = 1;
-                while (z + h < tilesZ) {
-                    bool rowOk = true;
-                    for (int k = 0; k < w; ++k) {
-                        if (!sameCell(seed, grid[static_cast<size_t>((z + h) * tilesX + x + k)])) { rowOk = false; break; }
-                    }
-                    if (!rowOk) break;
-                    ++h;
-                }
-                for (int dz = 0; dz < h; ++dz)
-                    for (int dx = 0; dx < w; ++dx)
-                        grid[static_cast<size_t>((z + dz) * tilesX + x + dx)].used = true;
-                float cx = r.minX + x + 0.5f * static_cast<float>(w);
-                float cz = r.minZ + z + 0.5f * static_cast<float>(h);
-                opaqueDraws.push_back({ fk::MESH_FLOOR_TILE,
-                    makePC(makeTransform({cx, 0.0f, cz}, 0.0f, {static_cast<float>(w), 1.0f, static_cast<float>(h)}),
-                           glm::vec4(seed.tint, 1.0f), glm::vec4(0,0,0,seed.tex), seed.rough,
-                           (seed.tex == static_cast<float>(fk::TEX_FABRIC) ? 0.0f : 1.0f), 1.0f,
-                           fk::MAT_FLAG_WORLD_UV, 0.03f, 0.12f),
-                    false, false });
+        for (int z = 0; z < tilesZ; ++z) for (int x = 0; x < tilesX; ++x) {
+            const FloorCell& seed = grid[static_cast<size_t>(z * tilesX + x)];
+            if (!seed.valid || seed.used) continue;
+            int w = 1; while (x + w < tilesX && sameCell(seed, grid[static_cast<size_t>(z * tilesX + x + w)])) ++w;
+            int h = 1;
+            while (z + h < tilesZ) {
+                bool rowOk = true;
+                for (int k = 0; k < w; ++k) if (!sameCell(seed, grid[static_cast<size_t>((z + h) * tilesX + x + k)])) { rowOk = false; break; }
+                if (!rowOk) break;
+                ++h;
             }
+            for (int dz = 0; dz < h; ++dz) for (int dx = 0; dx < w; ++dx) grid[static_cast<size_t>((z + dz) * tilesX + x + dx)].used = true;
+            opaqueDraws.push_back({ fk::MESH_FLOOR_TILE,
+                makePC(makeTransform({r.minX + x + 0.5f * float(w), 0.0f, r.minZ + z + 0.5f * float(h)}, 0.0f, {float(w), 1.0f, float(h)}),
+                       glm::vec4(seed.tint, 1.0f), glm::vec4(0,0,0,seed.tex), seed.rough,
+                       (seed.tex == static_cast<float>(fk::TEX_FABRIC) ? 0.0f : 1.0f), 1.0f, fk::MAT_FLAG_WORLD_UV, 0.03f, 0.12f),
+                false, false });
         }
 
         for (float sx : { r.minX, r.maxX }) for (float sz : { r.minZ, r.maxZ }) {
@@ -1215,8 +1197,9 @@ void FrankensteinApp::buildSceneDraws(float dt) {
 
     if (quality < fk::QualityLevel::Fast && (r.zone == fk::ZoneType::Graveyard || r.zone == fk::ZoneType::Crypt || r.zone == fk::ZoneType::Sanctuary || r.zone == fk::ZoneType::TowerLab)) {
         glm::vec3 mCol = (r.zone == fk::ZoneType::Sanctuary) ? glm::vec3(0.28f,0.56f,0.72f) : (r.zone == fk::ZoneType::Crypt ? glm::vec3(0.16f,0.28f,0.26f) : (r.zone == fk::ZoneType::TowerLab ? glm::vec3(0.28f,0.24f,0.52f) : glm::vec3(0.18f,0.24f,0.38f)));
-        volItems.push_back({ { glm::vec4(-1.8f, 0.22f, 1.2f, 5.2f), glm::vec4(mCol, 1.0f) } });
-        volItems.push_back({ { glm::vec4( 2.2f, 0.34f,-1.6f, 4.8f), glm::vec4(mCol, 1.0f) } });
+        mCol *= 0.45f;
+        volItems.push_back({ { glm::vec4(-3.2f, 0.28f, 1.8f, 4.4f), glm::vec4(mCol, 1.0f) } });
+        volItems.push_back({ { glm::vec4( 2.6f, 0.34f,-1.8f, 4.4f), glm::vec4(mCol, 1.0f) } });
     }
 
     auto puzzleTgt = fk::GameLogic::puzzleTarget();
@@ -1276,7 +1259,7 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             }
             case fk::PropType::Puddle:
                 roomHasPuddle = true;
-                alphaDraws.push_back({ fk::MESH_PUDDLE, makePC(m, {0.5f,0.6f,0.85f,0.86f}, {0,0,0,fk::TEX_EMISSIVE_GLASS}, 0.06f, 0.0f, 1.0f, fk::MAT_FLAG_PUDDLE), false, false });
+                alphaDraws.push_back({ fk::MESH_PUDDLE, makePC(m, {0.5f,0.6f,0.85f,0.86f}, {0,0,0,fk::TEX_EMISSIVE_GLASS}, 0.04f, 0.0f, 1.0f, fk::MAT_FLAG_PUDDLE), false, false });
                 break;
             case fk::PropType::Moonbeam: if (quality < fk::QualityLevel::Fast) volItems.push_back({ { glm::vec4(pr.pos, pr.scale.x * 1.15f), glm::vec4(0.54f, 0.68f, 1.0f, 0.0f) } }); break;
             case fk::PropType::IronGate: opaqueDraws.push_back({ fk::MESH_IRON_GATE, makePC(m, {0.55f,0.58f,0.64f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.45f, 0.92f) }); break;
@@ -1286,7 +1269,11 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             case fk::PropType::Bookshelf: opaqueDraws.push_back({ fk::MESH_BOOKSHELF, makePC(m, {0.38f,0.22f,0.14f,1}, {0,0,0,fk::TEX_WOOD_PLANKS}, 1.38f, 0.0f) }); break;
             case fk::PropType::ChainHang: opaqueDraws.push_back({ fk::MESH_CHAIN_HANG, makePC(m, {0.56f,0.58f,0.64f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.42f, 0.92f), true, true }); break;
             case fk::PropType::CrossBroken: opaqueDraws.push_back({ fk::MESH_CROSS_BROKEN, makePC(m, {0.68f,0.70f,0.74f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.92f, 0.0f) }); break;
-            case fk::PropType::Ditch: opaqueDraws.push_back({ fk::MESH_DITCH, makePC(m, {0.10f,0.08f,0.07f,1}, {0,0,0,fk::TEX_GRAVEYARD_DIRT}, 1.0f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.08f), false, false }); break;
+            case fk::PropType::Ditch:
+                roomHasPuddle = true;
+                opaqueDraws.push_back({ fk::MESH_DITCH, makePC(m, {0.56f,0.58f,0.62f,1}, {0,0,0,fk::TEX_CRYPT_STONE}, 0.52f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.16f), false, false });
+                alphaDraws.push_back({ fk::MESH_DITCH_WATER, makePC(m, {0.42f,0.56f,0.78f,0.88f}, {0,0,0,fk::TEX_EMISSIVE_GLASS}, 0.04f, 0.0f, 1.0f, fk::MAT_FLAG_PUDDLE), false, false });
+                break;
             case fk::PropType::WallMoss: opaqueDraws.push_back({ fk::MESH_WALL_MOSS, makePC(m, {0.16f,0.34f,0.15f,1}, {0,0,0,fk::TEX_GRAVEYARD_DIRT}, 1.15f, 0.0f, 1.0f, 0.0f, 0.0f, 0.14f), false, true }); break;
             case fk::PropType::FloorMoss: opaqueDraws.push_back({ fk::MESH_FLOOR_MOSS, makePC(m, {0.14f,0.30f,0.13f,1}, {0,0,0,fk::TEX_GRAVEYARD_DIRT}, 1.15f, 0.0f, 1.0f, 0.0f, 0.0f, 0.12f), false, false }); break;
             case fk::PropType::AbyssGap: opaqueDraws.push_back({ fk::MESH_ABYSS_GAP, makePC(m, {0.02f,0.02f,0.04f,1}, {0,0,0,fk::TEX_CRYPT_STONE}, 1.0f, 0.0f, 1.0f, fk::MAT_FLAG_UNLIT), false, false }); break;
@@ -1313,51 +1300,36 @@ void FrankensteinApp::buildSceneDraws(float dt) {
                 glm::vec3 jp = r.slabPos + glm::vec3(std::sin(ang) * 1.65f, 0.12f + 0.05f * std::sin(game.totalTime * 3.0f + o), std::cos(ang) * 1.45f - 0.8f);
                 glm::mat4 jm = makeTransform(jp, game.totalTime * 1.2f, {0.75f,0.75f,0.75f});
                 opaqueDraws.push_back({ static_cast<fk::MeshId>(fk::MESH_ORGAN_HEART + o), makePC(jm, glm::vec4(jarCols[o], 1), glm::vec4(jarCols[o] * 1.2f, fk::TEX_BONE_FLESH), 0.30f, 0.0f, 1.0f, fk::MAT_FLAG_SSS) });
-                alphaDraws.push_back({ fk::MESH_ORGAN_JAR, makePC(jm, {0.65f,0.94f,1.0f,0.34f}, {0.22f,0.68f,0.85f,fk::TEX_EMISSIVE_GLASS}, 0.10f, 0.1f), false, true });
+                alphaDraws.push_back({ fk::MESH_ORGAN_JAR, makePC(jm, {0.65f,0.94f,1,0.34f}, {0.22f,0.68f,0.85f,fk::TEX_EMISSIVE_GLASS}, 0.10f, 0.1f), false, true });
             }
         }
         bool isVic = (game.phase == fk::GamePhase::Victory);
         float vt = isVic ? game.victoryTimer : 0.0f;
-
-        float joltT  = isVic ? smooth01(vt / 1.8f) : 0.0f;
-        float sitT   = isVic ? smooth01((vt - 2.0f) / 1.7f) : 0.0f;
-        float standT = isVic ? smooth01((vt - 3.7f) / 1.6f) : 0.0f;
-        float idleT  = isVic ? smooth01((vt - 5.2f) / 0.8f) : 0.0f;
-
+        float joltT = isVic ? smooth01(vt / 1.8f) : 0.0f, sitT = isVic ? smooth01((vt - 2.0f) / 1.7f) : 0.0f;
+        float standT = isVic ? smooth01((vt - 3.7f) / 1.6f) : 0.0f, idleT = isVic ? smooth01((vt - 5.2f) / 0.8f) : 0.0f;
         float twitch = (isVic && vt < 3.6f) ? std::sin(vt * 24.0f) * 0.06f * (1.0f - standT) : 0.0f;
         float breath = idleT * std::sin(vt * 2.5f) * 0.025f;
 
         float hipY = 1.06f + 0.04f * sitT - 0.06f * standT + 0.16f * std::sin(standT * glm::pi<float>()) + breath;
         float hipZ = 0.42f * sitT + 1.32f * standT;
         glm::mat4 hipM = makeTransform(r.slabPos + glm::vec3(twitch * 0.35f, hipY, hipZ), twitch * 0.15f);
-
-        float torsoPitch = -0.18f + 0.16f * joltT + 1.44f * sitT + (glm::half_pi<float>() - 1.42f) * standT + breath * 1.4f;
-        glm::mat4 torsoM = glm::rotate(hipM, torsoPitch, {1, 0, 0});
-
-        float thighPitch = -0.18f + 0.18f * sitT + glm::half_pi<float>() * standT;
-        glm::mat4 thighM = glm::rotate(glm::translate(hipM, {0.0f, 0.14f, 0.04f}), thighPitch, {1, 0, 0});
-
-        float shinRelPitch = 0.28f * joltT * (1.0f - sitT) + glm::half_pi<float>() * sitT * (1.0f - standT);
-        glm::mat4 shinM = glm::rotate(glm::translate(thighM, {0.0f, 0.0f, 0.48f}), shinRelPitch, {1, 0, 0});
-
-        float armRelPitch = -0.35f * joltT - 0.35f * sitT - 1.25f * standT + 0.48f * idleT + breath * 2.0f;
-        glm::mat4 armsM = glm::rotate(glm::translate(torsoM, {0.0f, 0.16f, -0.44f}), armRelPitch, {1, 0, 0});
-
-        float headPitch = 0.22f * joltT * (1.0f - sitT) - 0.24f * sitT * (1.0f - standT) + 0.10f * idleT;
-        float headTurn  = (isVic && standT > 0.7f) ? std::sin((vt - 4.8f) * 1.45f) * 0.48f * idleT : 0.0f;
-        glm::mat4 headM = glm::rotate(glm::rotate(glm::translate(torsoM, {0.0f, 0.14f, -0.50f}), headPitch, {1, 0, 0}), headTurn, {0, 0, 1});
+        glm::mat4 torsoM = glm::rotate(hipM, -0.18f + 0.16f * joltT + 1.44f * sitT + (glm::half_pi<float>() - 1.42f) * standT + breath * 1.4f, {1, 0, 0});
+        glm::mat4 thighM = glm::rotate(glm::translate(hipM, {0.0f, 0.14f, 0.04f}), -0.18f + 0.18f * sitT + glm::half_pi<float>() * standT, {1, 0, 0});
+        glm::mat4 shinM  = glm::rotate(glm::translate(thighM, {0.0f, 0.0f, 0.48f}), 0.28f * joltT * (1.0f - sitT) + glm::half_pi<float>() * sitT * (1.0f - standT), {1, 0, 0});
+        glm::mat4 armsM  = glm::rotate(glm::translate(torsoM, {0.0f, 0.16f, -0.44f}), -0.35f * joltT - 0.35f * sitT - 1.25f * standT + 0.48f * idleT + breath * 2.0f, {1, 0, 0});
+        float headTurn = (isVic && standT > 0.7f) ? std::sin((vt - 4.8f) * 1.45f) * 0.48f * idleT : 0.0f;
+        glm::mat4 headM  = glm::rotate(glm::rotate(glm::translate(torsoM, {0.0f, 0.14f, -0.50f}), 0.22f * joltT * (1.0f - sitT) - 0.24f * sitT * (1.0f - standT) + 0.10f * idleT, {1, 0, 0}), headTurn, {0, 0, 1});
 
         glm::vec3 skinEm = isVic ? (glm::vec3(0.09f, 0.32f, 0.15f) * std::min(1.0f, vt * 0.45f)) : glm::vec3(0.0f);
         auto coatPC = [&](glm::mat4 mx) { return makePC(mx, {0.26f,0.30f,0.26f,1}, glm::vec4(skinEm * 0.15f, fk::TEX_FABRIC), 0.88f, 0.0f, 1.0f, fk::MAT_FLAG_VELVET, 0.0f, 0.55f); };
         auto skinPC = [&](glm::mat4 mx) { return makePC(mx, {0.58f,0.72f,0.52f,1}, glm::vec4(skinEm, fk::TEX_BONE_FLESH), 0.52f, 0.15f, 1.0f, fk::MAT_FLAG_SSS, 0.0f, 0.65f); };
-
-        opaqueDraws.push_back({ fk::MESH_FRANKIE_BODY,   coatPC(torsoM) });
+        opaqueDraws.push_back({ fk::MESH_FRANKIE_BODY, coatPC(torsoM) });
         opaqueDraws.push_back({ fk::MESH_FRANKIE_THIGHS, coatPC(thighM) });
-        opaqueDraws.push_back({ fk::MESH_FRANKIE_SHINS,  coatPC(shinM)  });
-        opaqueDraws.push_back({ fk::MESH_FRANKIE_ARMS,   coatPC(armsM)  });
-        opaqueDraws.push_back({ fk::MESH_FRANKIE_HANDS,  skinPC(armsM)  });
-        opaqueDraws.push_back({ fk::MESH_FRANKIE_HEAD,   skinPC(headM)  });
-        opaqueDraws.push_back({ fk::MESH_FRANKIE_HAIR,   makePC(headM, {0.08f,0.07f,0.09f,1}, {0,0,0,fk::TEX_FABRIC}, 0.60f, 0.08f, 1.0f, 0.0f, 0.0f, 0.40f) });
+        opaqueDraws.push_back({ fk::MESH_FRANKIE_SHINS, coatPC(shinM) });
+        opaqueDraws.push_back({ fk::MESH_FRANKIE_ARMS, coatPC(armsM) });
+        opaqueDraws.push_back({ fk::MESH_FRANKIE_HANDS, skinPC(armsM) });
+        opaqueDraws.push_back({ fk::MESH_FRANKIE_HEAD, skinPC(headM) });
+        opaqueDraws.push_back({ fk::MESH_FRANKIE_HAIR, makePC(headM, {0.08f,0.07f,0.09f,1}, {0,0,0,fk::TEX_FABRIC}, 0.60f, 0.08f, 1.0f, 0.0f, 0.0f, 0.40f) });
     }
     if (r.prisoner.present && !r.prisoner.freed)
         opaqueDraws.push_back({ fk::MESH_PRISONER, makePC(makeTransform(r.prisoner.pos + glm::vec3(0, std::sin(game.totalTime * 2.2f) * 0.04f, 0)), {0.72f,0.68f,0.60f,1}, {0.10f,0.08f,0.05f,fk::TEX_FABRIC}, 0.9f, 0.0f, 1.0f, fk::MAT_FLAG_VELVET) });
@@ -1399,77 +1371,55 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             fk::ObjectPushConstants gpc = makePC(em, {0.24f,0.68f,0.56f,gAlpha}, glm::vec4(glm::vec3(0.08f,0.42f,0.34f)+((recoil>0.45f)?glm::vec3(1,0.85f,0.42f)*(recoil-0.35f):glm::vec3(0)), fk::TEX_FABRIC), 0.5f, 0, 1, fk::MAT_FLAG_GHOST, 0, 0.9f, 0.07f);
             gpc.extra.z = gSpd;
             alphaDraws.push_back({ fk::MESH_GHOST, gpc, false, true });
-
-} else if (e.type == fk::EnemyType::Skeleton) {
+        } else if (e.type == fk::EnemyType::Skeleton) {
             glm::vec3 hitFlash = (recoil > 0.45f) ? glm::vec3(1.0f, 0.85f, 0.42f) * (recoil - 0.35f) : glm::vec3(0.0f);
             float skelYaw = (recoil > 0.1f) ? e.hitReactYaw : e.yaw;
             glm::mat4 skelRoot = makeTransform(e.pos + glm::vec3(jitter * 0.6f, 0.0f, 0.0f), skelYaw);
-
             std::array<fk::SkelBoneKey, fk::SKEL_BONE_COUNT> pose{};
             std::array<fk::SkelBoneKey, fk::SKEL_BONE_COUNT> hitPose{};
-
             if (e.stunTimer > 0.0f && recoil < 0.05f) {
                 float idleDur = std::max(fk::SKEL_ANIM_IDLE.duration, 0.01f);
                 fk::sampleSkeletonClip(fk::SKEL_ANIM_IDLE, game.totalTime / idleDur, pose);
             } else {
-                float phaseNorm = e.animPhase / glm::two_pi<float>();
-                fk::sampleSkeletonClip(fk::SKEL_ANIM_WALK, phaseNorm, pose);
+                fk::sampleSkeletonClip(fk::SKEL_ANIM_WALK, e.animPhase / glm::two_pi<float>(), pose);
             }
-
             if (recoil > 0.001f) {
-                float hitT = 1.0f - recoil; // 0 = uderzenie, 1 = powrót do pozycji
-                fk::sampleSkeletonClip(fk::SKEL_ANIM_HIT, hitT, hitPose);
+                fk::sampleSkeletonClip(fk::SKEL_ANIM_HIT, 1.0f - recoil, hitPose);
                 fk::blendSkeletonPoses(pose, hitPose, glm::clamp(recoil * 3.0f, 0.0f, 1.0f), pose);
             }
-
             for (uint32_t b = 0; b < fk::SKEL_BONE_COUNT; ++b) {
                 glm::mat4 bm = skelRoot * fk::skelBoneMatrix(pose[b]);
                 auto mid = static_cast<fk::MeshId>(fk::MESH_SKEL_PELVIS + b);
-                opaqueDraws.push_back({
-                    mid,
-                    makePC(bm, {0.72f, 0.65f, 0.52f, 1.0f},
-                           glm::vec4(hitFlash * 0.9f, fk::TEX_BONE_FLESH),
-                           0.76f, 0.0f, 1.0f, 0.0f, 0.0f, 0.45f)
-                });
+                opaqueDraws.push_back({ mid, makePC(bm, {0.72f, 0.65f, 0.52f, 1.0f}, glm::vec4(hitFlash * 0.9f, fk::TEX_BONE_FLESH), 0.76f, 0.0f, 1.0f, 0.0f, 0.0f, 0.45f) });
             }
         } else {
             em = glm::scale(em, {scaleXZ, scaleY, scaleXZ});
             glm::vec3 hitFlash = (recoil > 0.45f) ? glm::vec3(1, 0.85f, 0.42f) * (recoil - 0.35f) : glm::vec3(0);
-            opaqueDraws.push_back({ fk::MESH_GHOUL, makePC(em, {0.46f, 0.60f, 0.44f, 1}, glm::vec4(glm::vec3(0.14f, 0.06f, 0.03f) + hitFlash * 0.8f, fk::TEX_FABRIC), 0.85f, 0, 1, fk::MAT_FLAG_VELVET, 0, 0.45f) });
+            opaqueDraws.push_back({ fk::MESH_GHOUL, makePC(em, {0.46f,0.60f,0.44f,1}, glm::vec4(glm::vec3(0.14f,0.06f,0.03f)+hitFlash*0.8f, fk::TEX_FABRIC), 0.85f, 0, 1, fk::MAT_FLAG_VELVET, 0, 0.45f) });
         }
     }
 
-    // Procedural Bride Rig: waist/neck pivots, smooth 2x bob, anti-phase twist, BPM breath, lamp pendulum & 3-phase swing
+    // Procedural Bride Rig
     {
         const float PI = glm::pi<float>();
-        float p = (game.playerAnimDuration > 0.01f && game.playerAnimTimer > 0.0f)
-            ? glm::clamp(1.0f - (game.playerAnimTimer / game.playerAnimDuration), 0.0f, 1.0f) : 0.0f;
+        float p = (game.playerAnimDuration > 0.01f && game.playerAnimTimer > 0.0f) ? glm::clamp(1.0f - (game.playerAnimTimer / game.playerAnimDuration), 0.0f, 1.0f) : 0.0f;
         float ww = game.walkWeight;
         float bpmNorm = glm::clamp((game.bpm - fk::BPM_BASE) / (fk::BPM_FATAL - fk::BPM_BASE), 0.0f, 1.0f);
         float idleMask = 1.0f - 0.55f * ww;
 
         float walkBob = 0.5f * (1.0f - std::cos(2.0f * game.playerWalkPhase)) * 0.058f * ww;
         float breath = std::sin(game.breathPhase) * (0.014f + 0.014f * bpmNorm) * idleMask;
-        float tensionPitch = 0.075f * bpmNorm;
-
-        float tgtBodyY = walkBob + breath;
-        float tgtBodyPitch = game.moveLean + tensionPitch;
+        float tgtBodyY = walkBob + breath, tgtBodyPitch = game.moveLean + 0.075f * bpmNorm;
         float tgtBodyTwist = std::sin(game.playerWalkPhase) * 0.11f * ww;
         float tgtBodyRoll = std::cos(game.playerWalkPhase) * 0.042f * ww + game.turnRate * 0.055f;
         float tgtHeadYaw = -tgtBodyTwist * 0.55f + game.turnRate * 0.18f;
-        float tgtHeadPitch = std::sin(game.breathPhase - 0.6f) * (0.025f + 0.030f * bpmNorm) * idleMask
-                           + std::sin(game.totalTime * 29.0f) * 0.016f * (bpmNorm * bpmNorm);
-
-        float breeze = r.outdoor
-            ? (0.032f * std::sin(game.totalTime * 3.1f + game.playerPos.x * 0.7f))
-            : (0.009f * std::sin(game.totalTime * 1.9f));
+        float tgtHeadPitch = std::sin(game.breathPhase - 0.6f) * (0.025f + 0.030f * bpmNorm) * idleMask + std::sin(game.totalTime * 29.0f) * 0.016f * (bpmNorm * bpmNorm);
+        float breeze = r.outdoor ? (0.032f * std::sin(game.totalTime * 3.1f + game.playerPos.x * 0.7f)) : (0.009f * std::sin(game.totalTime * 1.9f));
         float tgtDressLag = game.moveLean * 1.15f + ww * 0.085f + breeze;
         float tgtHairLag = -game.moveLean * 0.65f - ww * 0.055f + breeze * 1.4f;
 
-        float tgtDressSY = 1.0f;
+        float tgtDressSY = 1.0f, tgtPitch = 1.00f, tgtRoll = -0.14f, blendRate = 18.0f;
         glm::vec3 tgtHandPos(0.28f, 0.84f, 0.24f);
-        float tgtPitch = 1.00f, tgtRoll = -0.14f;
-        float blendRate = 18.0f;
 
         if (!game.playerGrounded) {
             tgtDressSY = 1.0f + std::min(0.18f, game.playerJumpY * 0.14f);
@@ -1477,90 +1427,29 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             tgtHandPos = {0.30f, 0.96f, 0.22f}; tgtPitch = 0.55f;
         } else if (game.landSquashTimer > 0.0f) {
             float sq = game.landSquashTimer / 0.18f;
-            tgtDressSY = 1.0f - 0.18f * sq; tgtBodyY -= 0.12f * sq;
-            tgtBodyPitch += 0.14f * sq;
+            tgtDressSY = 1.0f - 0.18f * sq; tgtBodyY -= 0.12f * sq; tgtBodyPitch += 0.14f * sq;
         }
-
         if (game.combatReady && game.playerAnim != fk::PlayerAnim::Bash && game.playerAnim != fk::PlayerAnim::Pickup) {
             tgtHandPos = {0.30f, 0.98f, 0.26f}; tgtPitch = 0.20f; tgtRoll = -0.22f; tgtBodyPitch += 0.08f;
         }
 
         if (game.playerAnim == fk::PlayerAnim::Bash) {
-            if (p < 0.28f) {
-                float u = smooth01(p / 0.28f);
-                tgtBodyPitch = glm::mix(0.08f, -0.22f, u);
-                tgtBodyTwist = glm::mix(0.0f, -0.42f, u);
-                tgtHandPos = glm::mix(glm::vec3(0.30f, 0.98f, 0.26f), glm::vec3(0.32f, 1.38f, 0.06f), u);
-                tgtPitch = glm::mix(0.20f, -1.25f, u);
-                blendRate = 26.0f;
-            } else if (p < 0.48f) {
-                float u = (p - 0.28f) / 0.20f; u = u * u;
-                tgtBodyPitch = glm::mix(-0.22f, 0.34f, u);
-                tgtBodyTwist = glm::mix(-0.42f, 0.44f, u);
-                tgtHandPos = glm::mix(glm::vec3(0.32f, 1.38f, 0.06f), glm::vec3(0.20f, 0.84f, 0.56f), u);
-                tgtPitch = glm::mix(-1.25f, 1.78f, u);
-                blendRate = 52.0f;
-            } else if (p < 0.64f) {
-                float u = smooth01((p - 0.48f) / 0.16f);
-                tgtBodyPitch = glm::mix(0.34f, 0.26f, u);
-                tgtBodyTwist = glm::mix(0.44f, 0.30f, u);
-                tgtHandPos = glm::mix(glm::vec3(0.20f, 0.84f, 0.56f), glm::vec3(0.18f, 0.78f, 0.48f), u);
-                tgtPitch = glm::mix(1.78f, 1.55f, u);
-                blendRate = 22.0f;
-            } else {
-                float u = smooth01((p - 0.64f) / 0.36f);
-                tgtBodyPitch = glm::mix(0.26f, 0.08f, u);
-                tgtBodyTwist = glm::mix(0.30f, 0.0f, u);
-                tgtHandPos = glm::mix(glm::vec3(0.18f, 0.78f, 0.48f), glm::vec3(0.28f, 0.88f, 0.26f), u);
-                tgtPitch = glm::mix(1.55f, 0.85f, u);
-                blendRate = 14.0f;
-            }
-            tgtHairLag += std::sin(p * PI * 2.0f) * 0.09f;
-            tgtHeadPitch += tgtBodyPitch * 0.25f;
+            if (p < 0.28f) { float u = smooth01(p / 0.28f); tgtBodyPitch = glm::mix(0.08f, -0.22f, u); tgtBodyTwist = glm::mix(0.0f, -0.42f, u); tgtHandPos = glm::mix(glm::vec3(0.30f, 0.98f, 0.26f), glm::vec3(0.32f, 1.38f, 0.06f), u); tgtPitch = glm::mix(0.20f, -1.25f, u); blendRate = 26.0f; }
+            else if (p < 0.48f) { float u = (p - 0.28f) / 0.20f; u = u * u; tgtBodyPitch = glm::mix(-0.22f, 0.34f, u); tgtBodyTwist = glm::mix(-0.42f, 0.44f, u); tgtHandPos = glm::mix(glm::vec3(0.32f, 1.38f, 0.06f), glm::vec3(0.20f, 0.84f, 0.56f), u); tgtPitch = glm::mix(-1.25f, 1.78f, u); blendRate = 52.0f; }
+            else if (p < 0.64f) { float u = smooth01((p - 0.48f) / 0.16f); tgtBodyPitch = glm::mix(0.34f, 0.26f, u); tgtBodyTwist = glm::mix(0.44f, 0.30f, u); tgtHandPos = glm::mix(glm::vec3(0.20f, 0.84f, 0.56f), glm::vec3(0.18f, 0.78f, 0.48f), u); tgtPitch = glm::mix(1.78f, 1.55f, u); blendRate = 22.0f; }
+            else { float u = smooth01((p - 0.64f) / 0.36f); tgtBodyPitch = glm::mix(0.26f, 0.08f, u); tgtBodyTwist = glm::mix(0.30f, 0.0f, u); tgtHandPos = glm::mix(glm::vec3(0.18f, 0.78f, 0.48f), glm::vec3(0.28f, 0.88f, 0.26f), u); tgtPitch = glm::mix(1.55f, 0.85f, u); blendRate = 14.0f; }
+            tgtHairLag += std::sin(p * PI * 2.0f) * 0.09f; tgtHeadPitch += tgtBodyPitch * 0.25f;
         } else if (game.playerAnim == fk::PlayerAnim::Swing) {
-            if (p < 0.28f) {
-                float u = smooth01(p / 0.28f);
-                tgtBodyPitch = glm::mix(0.0f, -0.10f, u);
-                tgtBodyTwist = glm::mix(0.0f, 0.18f, u);
-                tgtHandPos = glm::mix(glm::vec3(0.28f, 0.84f, 0.24f), glm::vec3(0.28f, 1.14f, 0.16f), u);
-                tgtPitch = glm::mix(1.00f, -0.35f, u);
-                blendRate = 24.0f;
-            } else if (p < 0.48f) {
-                float u = (p - 0.28f) / 0.20f; u = u * u;
-                tgtBodyPitch = glm::mix(-0.10f, 0.34f, u);
-                tgtBodyTwist = glm::mix(0.18f, 0.0f, u);
-                tgtHandPos = glm::mix(glm::vec3(0.28f, 1.14f, 0.16f), glm::vec3(0.22f, 0.64f, 0.46f), u);
-                tgtPitch = glm::mix(-0.35f, 1.62f, u);
-                blendRate = 48.0f;
-            } else if (p < 0.72f) {
-                float u = smooth01((p - 0.48f) / 0.24f);
-                tgtBodyPitch = glm::mix(0.34f, 0.10f, u);
-                tgtBodyTwist = glm::mix(0.0f, -0.38f, u);
-                tgtHandPos = glm::mix(glm::vec3(0.22f, 0.64f, 0.46f), glm::vec3(0.38f, 0.92f, 0.24f), u);
-                tgtPitch = glm::mix(1.62f, 0.62f, u);
-                tgtRoll = glm::mix(-0.14f, -0.62f, u);
-                blendRate = 20.0f;
-            } else {
-                float u = smooth01((p - 0.72f) / 0.28f);
-                tgtBodyPitch = glm::mix(0.10f, 0.0f, u);
-                tgtBodyTwist = glm::mix(-0.38f, 0.0f, u);
-                tgtHandPos = glm::mix(glm::vec3(0.38f, 0.92f, 0.24f), glm::vec3(0.28f, 0.84f, 0.24f), u);
-                tgtPitch = glm::mix(0.62f, 1.00f, u);
-                tgtRoll = glm::mix(-0.62f, -0.14f, u);
-                blendRate = 14.0f;
-            }
+            if (p < 0.28f) { float u = smooth01(p / 0.28f); tgtBodyPitch = glm::mix(0.0f, -0.10f, u); tgtBodyTwist = glm::mix(0.0f, 0.18f, u); tgtHandPos = glm::mix(glm::vec3(0.28f, 0.84f, 0.24f), glm::vec3(0.28f, 1.14f, 0.16f), u); tgtPitch = glm::mix(1.00f, -0.35f, u); blendRate = 24.0f; }
+            else if (p < 0.48f) { float u = (p - 0.28f) / 0.20f; u = u * u; tgtBodyPitch = glm::mix(-0.10f, 0.34f, u); tgtBodyTwist = glm::mix(0.18f, 0.0f, u); tgtHandPos = glm::mix(glm::vec3(0.28f, 1.14f, 0.16f), glm::vec3(0.22f, 0.64f, 0.46f), u); tgtPitch = glm::mix(-0.35f, 1.62f, u); blendRate = 48.0f; }
+            else if (p < 0.72f) { float u = smooth01((p - 0.48f) / 0.24f); tgtBodyPitch = glm::mix(0.34f, 0.10f, u); tgtBodyTwist = glm::mix(0.0f, -0.38f, u); tgtHandPos = glm::mix(glm::vec3(0.22f, 0.64f, 0.46f), glm::vec3(0.38f, 0.92f, 0.24f), u); tgtPitch = glm::mix(1.62f, 0.62f, u); tgtRoll = glm::mix(-0.14f, -0.62f, u); blendRate = 20.0f; }
+            else { float u = smooth01((p - 0.72f) / 0.28f); tgtBodyPitch = glm::mix(0.10f, 0.0f, u); tgtBodyTwist = glm::mix(-0.38f, 0.0f, u); tgtHandPos = glm::mix(glm::vec3(0.38f, 0.92f, 0.24f), glm::vec3(0.28f, 0.84f, 0.24f), u); tgtPitch = glm::mix(0.62f, 1.00f, u); tgtRoll = glm::mix(-0.62f, -0.14f, u); blendRate = 14.0f; }
         } else if (game.playerAnim == fk::PlayerAnim::Pickup) {
-            float b = std::sin(p * PI);
-            tgtBodyY -= 0.18f * b; tgtBodyPitch += 0.72f * b; tgtDressSY = 1.0f - 0.16f * b;
-            tgtHandPos += glm::vec3(0, -0.34f * b, 0.34f * b); tgtPitch = 1.15f;
+            float b = std::sin(p * PI); tgtBodyY -= 0.18f * b; tgtBodyPitch += 0.72f * b; tgtDressSY = 1.0f - 0.16f * b; tgtHandPos += glm::vec3(0, -0.34f * b, 0.34f * b); tgtPitch = 1.15f;
         } else if (game.playerAnim == fk::PlayerAnim::Unlock) {
-            float re = std::sin(p * PI);
-            tgtBodyPitch += 0.16f * re; tgtHandPos += glm::vec3(-0.04f * re, 0.16f * re, 0.38f * re);
-            tgtPitch = 1.48f * re; tgtRoll = p * 3.14f;
+            float re = std::sin(p * PI); tgtBodyPitch += 0.16f * re; tgtHandPos += glm::vec3(-0.04f * re, 0.16f * re, 0.38f * re); tgtPitch = 1.48f * re; tgtRoll = p * 3.14f;
         } else if (game.playerAnim == fk::PlayerAnim::Drink) {
-            float ti = std::sin(p * PI);
-            tgtBodyPitch -= 0.22f * ti; tgtHeadPitch -= 0.26f * ti;
-            tgtHandPos += glm::vec3(-0.16f * ti, 0.52f * ti, 0.04f * ti); tgtPitch = -1.48f * ti;
+            float ti = std::sin(p * PI); tgtBodyPitch -= 0.22f * ti; tgtHeadPitch -= 0.26f * ti; tgtHandPos += glm::vec3(-0.16f * ti, 0.52f * ti, 0.04f * ti); tgtPitch = -1.48f * ti;
         } else if (ww > 0.01f) {
             tgtHandPos.z += std::sin(game.playerWalkPhase) * 0.085f * ww;
             tgtHandPos.y += 0.5f * (1.0f + std::cos(2.0f * game.playerWalkPhase)) * 0.025f * ww;
@@ -1569,64 +1458,30 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         float dtSafe = std::max(dt, 0.001f);
         float blend = glm::clamp(1.0f - std::exp(-blendRate * dtSafe), 0.08f, 0.85f);
         float softBlend = glm::clamp(1.0f - std::exp(-12.0f * dtSafe), 0.06f, 0.65f);
-        rigHandPos = glm::mix(rigHandPos, tgtHandPos, blend);
-        rigItemPitch = glm::mix(rigItemPitch, tgtPitch, blend);
-        rigItemRoll = glm::mix(rigItemRoll, tgtRoll, blend);
-        rigBodyPitch = glm::mix(rigBodyPitch, tgtBodyPitch, blend);
-        rigBodyTwist = glm::mix(rigBodyTwist, tgtBodyTwist, blend);
-        rigBodyRoll = glm::mix(rigBodyRoll, tgtBodyRoll, softBlend);
-        rigBodyY = glm::mix(rigBodyY, tgtBodyY, softBlend);
-        rigDressScaleY = glm::mix(rigDressScaleY, tgtDressSY, softBlend);
-        rigHeadYaw = glm::mix(rigHeadYaw, tgtHeadYaw, softBlend);
-        rigHeadPitch = glm::mix(rigHeadPitch, tgtHeadPitch, softBlend);
-        rigDressLag = glm::mix(rigDressLag, tgtDressLag, softBlend);
-        rigHairLag = glm::mix(rigHairLag, tgtHairLag, softBlend);
+        rigHandPos = glm::mix(rigHandPos, tgtHandPos, blend); rigItemPitch = glm::mix(rigItemPitch, tgtPitch, blend); rigItemRoll = glm::mix(rigItemRoll, tgtRoll, blend);
+        rigBodyPitch = glm::mix(rigBodyPitch, tgtBodyPitch, blend); rigBodyTwist = glm::mix(rigBodyTwist, tgtBodyTwist, blend); rigBodyRoll = glm::mix(rigBodyRoll, tgtBodyRoll, softBlend);
+        rigBodyY = glm::mix(rigBodyY, tgtBodyY, softBlend); rigDressScaleY = glm::mix(rigDressScaleY, tgtDressSY, softBlend);
+        rigHeadYaw = glm::mix(rigHeadYaw, tgtHeadYaw, softBlend); rigHeadPitch = glm::mix(rigHeadPitch, tgtHeadPitch, softBlend);
+        rigDressLag = glm::mix(rigDressLag, tgtDressLag, softBlend); rigHairLag = glm::mix(rigHairLag, tgtHairLag, softBlend);
 
         glm::mat4 baseM = makeTransform(game.playerPos + glm::vec3(0.0f, rigBodyY + game.playerBaseY + game.playerJumpY, 0.0f), game.playerYaw);
-
-        // Waist-pivoted dress (hem trails behind movement while waist stays locked to torso)
         float waistY = 0.96f * rigDressScaleY;
-        glm::mat4 dressM = glm::translate(baseM, {0.0f, waistY, 0.0f});
-        dressM = glm::rotate(dressM, rigDressLag, {1, 0, 0});
-        dressM = glm::rotate(dressM, -rigBodyRoll * 0.55f, {0, 0, 1});
-        dressM = glm::translate(dressM, {0.0f, -waistY, 0.0f});
-        dressM = glm::scale(dressM, {1.0f + (1.0f - rigDressScaleY) * 0.40f, rigDressScaleY, 1.0f + (1.0f - rigDressScaleY) * 0.40f});
-
-        // Waist-pivoted upper torso (anti-phase shoulders twist + lean + roll)
-        glm::mat4 upperM = glm::translate(baseM, {0.0f, 0.98f, 0.0f});
-        upperM = glm::rotate(upperM, rigBodyTwist, {0, 1, 0});
-        upperM = glm::rotate(upperM, rigBodyPitch, {1, 0, 0});
-        upperM = glm::rotate(upperM, rigBodyRoll,  {0, 0, 1});
-        upperM = glm::translate(upperM, {0.0f, -0.98f, 0.0f});
-
-        // Neck-pivoted head & hair (counter-twist, look into turn, BPM breath nod + hair lag)
-        glm::mat4 headM = glm::translate(upperM, {0.0f, 1.32f, 0.0f});
-        headM = glm::rotate(headM, rigHeadYaw,   {0, 1, 0});
-        headM = glm::rotate(headM, rigHeadPitch, {1, 0, 0});
-        headM = glm::translate(headM, {0.0f, -1.32f, 0.0f});
-
-        glm::mat4 hairM = glm::translate(headM, {0.0f, 1.56f, 0.0f});
-        hairM = glm::rotate(hairM, rigHairLag, {1, 0, 0});
-        hairM = glm::rotate(hairM, -rigBodyRoll * 0.7f, {0, 0, 1});
-        hairM = glm::translate(hairM, {0.0f, -1.56f, 0.0f});
+        glm::mat4 dressM = glm::scale(glm::translate(glm::rotate(glm::rotate(glm::translate(baseM, {0.0f, waistY, 0.0f}), rigDressLag, {1,0,0}), -rigBodyRoll * 0.55f, {0,0,1}), {0.0f, -waistY, 0.0f}), {1.0f + (1.0f - rigDressScaleY) * 0.40f, rigDressScaleY, 1.0f + (1.0f - rigDressScaleY) * 0.40f});
+        glm::mat4 upperM = glm::translate(glm::rotate(glm::rotate(glm::rotate(glm::translate(baseM, {0.0f, 0.98f, 0.0f}), rigBodyTwist, {0,1,0}), rigBodyPitch, {1,0,0}), rigBodyRoll, {0,0,1}), {0.0f, -0.98f, 0.0f});
+        glm::mat4 headM  = glm::translate(glm::rotate(glm::rotate(glm::translate(upperM, {0.0f, 1.32f, 0.0f}), rigHeadYaw, {0,1,0}), rigHeadPitch, {1,0,0}), {0.0f, -1.32f, 0.0f});
+        glm::mat4 hairM  = glm::translate(glm::rotate(glm::rotate(glm::translate(headM, {0.0f, 1.56f, 0.0f}), rigHairLag, {1,0,0}), -rigBodyRoll * 0.7f, {0,0,1}), {0.0f, -1.56f, 0.0f});
 
         glm::vec3 invTint = (game.invulnTimer > 0.0f && (static_cast<int>(game.totalTime * 16.0f) & 1)) ? glm::vec3(1,0.42f,0.42f) : glm::vec3(1);
-
-
-        float dressSway = r.outdoor ? 0.036f : 0.015f;
-        float hairSway  = r.outdoor ? 0.018f : 0.008f;
+        float dressSway = r.outdoor ? 0.036f : 0.015f, hairSway = r.outdoor ? 0.018f : 0.008f;
         fk::ObjectPushConstants dressPC  = makePC(dressM, glm::vec4(glm::vec3(0.88f,0.86f,0.92f)*invTint,1), {0.03f,0.03f,0.06f,fk::TEX_FABRIC}, 0.82f, 0, 1, fk::MAT_FLAG_VELVET, 0, 0.65f, dressSway);
         fk::ObjectPushConstants hairPC   = makePC(hairM,  glm::vec4(glm::vec3(0.07f,0.06f,0.09f)*invTint,1), {0,0,0,fk::TEX_FABRIC}, 0.50f, 0.16f, 1, 0, 0, 0.55f, hairSway);
         fk::ObjectPushConstants streakPC = makePC(hairM,  {1,0.99f,0.96f,1}, {0.24f,0.28f,0.40f,fk::TEX_FABRIC}, 0.40f, 0, 1, 0, 0, 0.80f, hairSway);
-        dressPC.extra.z  = ww;
-        hairPC.extra.z   = -1.0f - ww;
-        streakPC.extra.z = -1.0f - ww;
-        opaqueDraws.push_back({ fk::MESH_BRIDE_DRESS,  dressPC });
-        opaqueDraws.push_back({ fk::MESH_BRIDE_TORSO,  makePC(upperM, glm::vec4(glm::vec3(0.97f,0.89f,0.84f)*invTint,1), {0,0,0,fk::TEX_BONE_FLESH}, 0.48f, 0, 1, fk::MAT_FLAG_SSS, 0, 0.50f) });
-        opaqueDraws.push_back({ fk::MESH_BRIDE_HEAD,   makePC(headM,  glm::vec4(glm::vec3(0.98f,0.90f,0.85f)*invTint,1), {0,0,0,fk::TEX_BONE_FLESH}, 0.44f, 0, 1, fk::MAT_FLAG_SSS, 0, 0.55f) });
-        opaqueDraws.push_back({ fk::MESH_BRIDE_HAIR,   hairPC });
+        dressPC.extra.z = ww; hairPC.extra.z = -1.0f - ww; streakPC.extra.z = -1.0f - ww;
+        opaqueDraws.push_back({ fk::MESH_BRIDE_DRESS, dressPC });
+        opaqueDraws.push_back({ fk::MESH_BRIDE_TORSO, makePC(upperM, glm::vec4(glm::vec3(0.97f,0.89f,0.84f)*invTint,1), {0,0,0,fk::TEX_BONE_FLESH}, 0.48f, 0, 1, fk::MAT_FLAG_SSS, 0, 0.50f) });
+        opaqueDraws.push_back({ fk::MESH_BRIDE_HEAD,  makePC(headM,  glm::vec4(glm::vec3(0.98f,0.90f,0.85f)*invTint,1), {0,0,0,fk::TEX_BONE_FLESH}, 0.44f, 0, 1, fk::MAT_FLAG_SSS, 0, 0.55f) });
+        opaqueDraws.push_back({ fk::MESH_BRIDE_HAIR, hairPC });
         opaqueDraws.push_back({ fk::MESH_BRIDE_STREAK, streakPC });
-
 
         fk::ItemType held = logic.activeHeldItem(game);
         if (held != fk::ItemType::None && held != fk::ItemType::Lamp) {
@@ -1635,10 +1490,7 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             else if (held == fk::ItemType::Pickaxe) opaqueDraws.push_back({ fk::MESH_PICKAXE, makePC(glm::scale(glm::translate(itemM, {0,-0.40f,0}), {0.92f,0.92f,0.92f}), {0.88f,0.90f,0.96f,1}, {0.12f,0.14f,0.20f,fk::TEX_WROUGHT_IRON}, 0.34f, 0.90f, 1, 0, 0, 0.7f) });
             else if (fk::itemToKeyColor(held) != fk::KeyColor::None) {
                 glm::vec3 kc = fk::keyColorRGB(fk::itemToKeyColor(held));
-                glm::mat4 keyM = glm::translate(baseM, rigHandPos);
-                keyM = glm::rotate(keyM, -glm::half_pi<float>(), {0, 1, 0});
-                keyM = glm::rotate(keyM, -0.18f + (rigItemPitch - 1.0f) * 0.5f, {0, 0, 1});
-                keyM = glm::scale(glm::translate(keyM, {0.16f, 0.0f, 0.0f}), {0.62f, 0.62f, 0.62f});
+                glm::mat4 keyM = glm::scale(glm::translate(glm::rotate(glm::rotate(glm::translate(baseM, rigHandPos), -glm::half_pi<float>(), {0,1,0}), -0.18f + (rigItemPitch - 1.0f) * 0.5f, {0,0,1}), {0.16f,0.0f,0.0f}), {0.62f,0.62f,0.62f});
                 opaqueDraws.push_back({ fk::MESH_KEY, makePC(keyM, glm::vec4(kc,1), glm::vec4(kc*0.18f, fk::TEX_BRASS), 0.28f, 0.90f, 1, 0, 0, 0.65f) });
             } else if (held == fk::ItemType::Elixir) opaqueDraws.push_back({ fk::MESH_ELIXIR, makePC(glm::scale(glm::translate(itemM, {0,-0.22f,0}), {0.92f,0.92f,0.92f}), {0.28f,0.98f,0.86f,1}, {0.28f,1.15f,0.98f,fk::TEX_EMISSIVE_GLASS}, 0.12f, 0.1f) });
             else if (held == fk::ItemType::Fuse) opaqueDraws.push_back({ fk::MESH_FUSE, makePC(glm::scale(glm::translate(itemM, {0,-0.30f,0}), {0.88f,0.88f,0.88f}), {0.98f,0.86f,0.36f,1}, {0.75f,0.48f,1.45f,fk::TEX_BRASS}, 0.22f, 0.92f) });
@@ -1647,15 +1499,8 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             float tgtLampPitch = game.moveLean * 1.6f + std::sin(game.playerWalkPhase) * 0.22f * ww + std::sin(game.breathPhase) * 0.05f * idleMask;
             float tgtLampRoll  = -game.turnRate * 0.38f + std::sin(game.totalTime * 27.0f) * 0.11f * (bpmNorm * bpmNorm);
             float lBlend = 1.0f - std::exp(-12.0f * dtSafe);
-            rigLampPitch = glm::mix(rigLampPitch, tgtLampPitch, lBlend);
-            rigLampRoll  = glm::mix(rigLampRoll,  tgtLampRoll,  lBlend);
-
-            glm::mat4 lampM = glm::translate(upperM, {-0.29f, 0.88f, 0.23f});
-            lampM = glm::rotate(lampM, rigLampPitch, {1, 0, 0});
-            lampM = glm::rotate(lampM, rigLampRoll,  {0, 0, 1});
-            lampM = glm::translate(lampM, {0.0f, -0.30f, 0.0f});
-            lampM = glm::scale(lampM, {0.55f, 0.55f, 0.55f});
-
+            rigLampPitch = glm::mix(rigLampPitch, tgtLampPitch, lBlend); rigLampRoll = glm::mix(rigLampRoll, tgtLampRoll, lBlend);
+            glm::mat4 lampM = glm::scale(glm::translate(glm::rotate(glm::rotate(glm::translate(upperM, {-0.29f, 0.88f, 0.23f}), rigLampPitch, {1,0,0}), rigLampRoll, {0,0,1}), {0.0f, -0.30f, 0.0f}), {0.55f, 0.55f, 0.55f});
             glm::vec3 lw = glm::vec3(lampM * glm::vec4(0.0f, 0.24f, 0.0f, 1.0f));
             game.lampWorldPos = lw + glm::vec3(0.0f, 0.26f, 0.0f);
             opaqueDraws.push_back({ fk::MESH_LAMP, makePC(lampM, {1,0.82f,0.42f,1}, {0.42f,0.26f,0.06f,fk::TEX_BRASS}, 0.25f, 0.88f) });
@@ -1718,10 +1563,7 @@ void FrankensteinApp::recordCommandBuffer(VkCommandBuffer cmd, uint32_t frameIdx
     // PASS 2: Amortized Cubemap Point Shadow (ULTRA)
     if (quality == fk::QualityLevel::Ultra) {
         if (game.currentRoom != lastPointShadowRoom || game.hasLamp != lastPointShadowHasLamp) {
-            pointShadowStaticReady = false;
-            pointShadowFaceCursor = 0;
-            lastPointShadowRoom = game.currentRoom;
-            lastPointShadowHasLamp = game.hasLamp;
+            pointShadowStaticReady = false; pointShadowFaceCursor = 0; lastPointShadowRoom = game.currentRoom; lastPointShadowHasLamp = game.hasLamp;
         }
         VkClearValue sc{}; sc.depthStencil = { 1.0f, 0 };
         VkViewport vp = vks::initializers::viewport(float(fk::POINT_SHADOW_SIZE), float(fk::POINT_SHADOW_SIZE), 0, 1);
@@ -1816,7 +1658,7 @@ void FrankensteinApp::recordCommandBuffer(VkCommandBuffer cmd, uint32_t frameIdx
         for (uint32_t m = 0; m < mipCount; ++m) {
             const auto& dst = bloomMips[m];
             VkViewport vp = vks::initializers::viewport(float(dst.width), float(dst.height), 0, 1); VkRect2D rc = vks::initializers::rect2D(dst.width, dst.height, 0, 0);
-            VkRenderPassBeginInfo rpbi = vks::initializers::renderPassBeginInfo(); rpbi.renderPass = bloomDownRenderPass; rpbi.framebuffer = bloomFBs[m]; rpbi.renderArea = { {0,0}, {dst.width, dst.height} }; rpbi.clearValueCount = 0; rpbi.pClearValues = nullptr;
+            VkRenderPassBeginInfo rpbi = vks::initializers::renderPassBeginInfo(); rpbi.renderPass = bloomDownRenderPass; rpbi.framebuffer = bloomFBs[m]; rpbi.renderArea = { {0,0}, {dst.width, dst.height} };
             vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE); vkCmdSetViewport(cmd,0,1,&vp); vkCmdSetScissor(cmd,0,1,&rc);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomDownPipeline);
             VkDescriptorSet srcSet = (m == 0) ? bloomSrcHDRSet : bloomMipSets[m - 1];
@@ -1840,7 +1682,7 @@ void FrankensteinApp::recordCommandBuffer(VkCommandBuffer cmd, uint32_t frameIdx
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         VkViewport vp = vks::initializers::viewport(float(width), float(height), 0, 1); VkRect2D rc = vks::initializers::rect2D(width, height, 0, 0);
         vkCmdSetViewport(cmd,0,1,&vp); vkCmdSetScissor(cmd,0,1,&rc);
-   float bpmNorm = glm::clamp((game.bpm - fk::BPM_BASE) / (fk::BPM_FATAL - fk::BPM_BASE), 0.0f, 1.0f);
+        float bpmNorm = glm::clamp((game.bpm - fk::BPM_BASE) / (fk::BPM_FATAL - fk::BPM_BASE), 0.0f, 1.0f);
         bool isSRGB = (swapChain.colorFormat == VK_FORMAT_B8G8R8A8_SRGB || swapChain.colorFormat == VK_FORMAT_R8G8B8A8_SRGB || swapChain.colorFormat == VK_FORMAT_A8B8G8R8_SRGB_PACK32);
         fk::PostPushConstants postPC{ glm::vec4(bpmNorm, game.heartbeatPulse, game.lightningFlash, game.totalTime), glm::vec4(isSRGB ? 1.25f : -1.25f, 0.42f, 0.46f, game.gameOverFade), glm::vec4(game.roomTransitionFade, 0, 0, 0) };
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeline); vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeLayout, 0, 1, &postDescSet, 0, nullptr);

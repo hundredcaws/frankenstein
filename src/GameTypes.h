@@ -115,6 +115,7 @@ enum MeshId : uint32_t {
     MESH_SKEL_SHIN_L,
     MESH_SKEL_THIGH_R,
     MESH_SKEL_SHIN_R,
+    MESH_DITCH_WATER,
     MESH_COUNT
 };
 

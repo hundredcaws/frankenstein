@@ -1,8 +1,8 @@
 #include "ProceduralMeshes.h"
+#include "SkeletonAnimData.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
-#include "SkeletonAnimData.h"
 
 namespace fk {
 
@@ -431,8 +431,7 @@ ProceduralMeshSet generateProceduralMeshes() {
             appendBranch(m, p2, p3, 0.029f, 0.026f, 8); appendBranch(m, p3, p4, 0.026f, 0.018f, 8);
         }
     }
-    // Sculpted 1931 Karloff Monster (dark wool coat, trousers, boots, flat-top hair, brows, eyes & scar)
-   // Articulated 1931 Karloff Monster (hips pivot = 0,0,0; head = -Z, feet = +Z, front = +Y)
+    // Articulated 1931 Karloff Monster (hips pivot = 0,0,0; head = -Z, feet = +Z, front = +Y)
     {
         MeshData& m = set.meshes[MESH_FRANKIE_BODY]; // Coat torso + pelvis + shoulder sockets
         appendSphere(m, {0.0f, 0.14f, 0.04f}, {0.24f, 0.14f, 0.14f}, 10, 12);
@@ -524,7 +523,7 @@ ProceduralMeshSet generateProceduralMeshes() {
     { MeshData& m = set.meshes[MESH_ORGAN_LUNGS];   appendSphere(m, {-0.10f,0.34f,0}, {0.09f,0.18f,0.10f}, 8, 10); appendSphere(m, {0.10f,0.34f,0}, {0.09f,0.18f,0.10f}, 8, 10); appendCylinder(m, {0,0.44f,0}, 0.035f, 0.035f, 0.16f, 6); }
     { MeshData& m = set.meshes[MESH_ORGAN_KIDNEYS]; appendSphere(m, {-0.10f,0.34f,0}, {0.08f,0.13f,0.07f}, 8, 10); appendSphere(m, {0.10f,0.36f,0}, {0.08f,0.13f,0.07f}, 8, 10); }
     { MeshData& m = set.meshes[MESH_ORGAN_LIVER];   appendSphere(m, {0.02f,0.34f,0}, {0.17f,0.11f,0.11f}, 8, 10); appendSphere(m, {-0.10f,0.38f,0.02f}, {0.10f,0.08f,0.09f}, 8, 10); }
-   {
+    {
         MeshData& m = set.meshes[MESH_KEY];
         appendTorus(m, {0,0,0}, 0.14f, 0.040f, 18, 8, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.24f,0.0f,0}), PI * 0.5f, {1,0,0}));
         appendCylinder(m, {0,0,0}, 0.060f, 0.060f, 0.08f, 10, true, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.11f,0.0f,0}), -PI * 0.5f, {0,0,1}));
@@ -577,9 +576,24 @@ ProceduralMeshSet generateProceduralMeshes() {
     appendBox(set.meshes[MESH_DIORAMA_SKIRT], {0,-0.78f,0}, {ROOM_W + 0.95f, 1.04f, ROOM_D + 0.95f}, {4,1});
     {
         MeshData& m = set.meshes[MESH_DITCH];
-        appendBox(m, {0,0.025f,0}, {1.72f,0.03f,0.82f});
-        appendBox(m, {0,0.075f,0.50f}, {2.04f,0.15f,0.20f}); appendBox(m, {0,0.075f,-0.50f}, {2.04f,0.15f,0.20f});
-        appendBox(m, {0.96f,0.075f,0}, {0.20f,0.15f,1.18f}); appendBox(m, {-0.96f,0.075f,0}, {0.20f,0.15f,1.18f});
+        // Ciemne mokre dno rowu (góra na y = 0.025)
+        appendBox(m, {0, 0.0125f, 0}, {1.72f, 0.025f, 0.80f});
+        // Kamienne obrzeże bez nachodzących na siebie narożników (wysokość 0.15)
+        appendBox(m, {0, 0.075f,  0.50f}, {2.12f, 0.15f, 0.20f});
+        appendBox(m, {0, 0.075f, -0.50f}, {2.12f, 0.15f, 0.20f});
+        appendBox(m, { 0.96f, 0.075f, 0}, {0.20f, 0.15f, 0.80f});
+        appendBox(m, {-0.96f, 0.075f, 0}, {0.20f, 0.15f, 0.80f});
+    }
+    {
+        // Osobna tafla wody w rowie (y = 0.075 — zero Z-fightingu z dnem i podłogą)
+        // UV w zakresie [0.28..0.72] gwarantuje brak wycięcia narożników przez maskę kołową w shaderze
+        MeshData& m = set.meshes[MESH_DITCH_WATER];
+        const float hx = 0.865f, hz = 0.405f, y = 0.075f;
+        m.vertices.push_back({ {-hx, y,  hz}, {0,1,0}, {0.28f, 0.72f}, {1,0,0,1} });
+        m.vertices.push_back({ { hx, y,  hz}, {0,1,0}, {0.72f, 0.72f}, {1,0,0,1} });
+        m.vertices.push_back({ { hx, y, -hz}, {0,1,0}, {0.72f, 0.28f}, {1,0,0,1} });
+        m.vertices.push_back({ {-hx, y, -hz}, {0,1,0}, {0.28f, 0.28f}, {1,0,0,1} });
+        m.indices = { 0, 1, 2, 0, 2, 3 };
     }
     {
         MeshData& m = set.meshes[MESH_WALL_MOSS];
@@ -592,7 +606,7 @@ ProceduralMeshSet generateProceduralMeshes() {
         appendSphere(m, {0,0.02f,0}, {0.62f,0.045f,0.54f}, 6, 10); appendSphere(m, {0.48f,0.015f,0.28f}, {0.40f,0.035f,0.36f}, 6, 8); appendSphere(m, {-0.42f,0.015f,-0.22f}, {0.38f,0.035f,0.32f}, 6, 8);
     }
 
-    // NEW: Crumbling jumpable stone pillar over abyss (top cap flush at y=0.0!)
+    // Crumbling jumpable stone pillar over abyss (top cap flush at y=0.0!)
     {
         MeshData& m = set.meshes[MESH_CRUMBLE_PILLAR];
         appendCylinder(m, {0.0f, -2.2f, 0.0f}, 0.62f, 0.78f, 2.02f, 8);
@@ -600,13 +614,13 @@ ProceduralMeshSet generateProceduralMeshes() {
         appendTorus(m, {0.0f, -0.14f, 0.0f}, 0.88f, 0.06f, 12, 6);
     }
 
-    // NEW: Full-width dark abyss chasm strip (scaled per tunnel room)
+    // Full-width dark abyss chasm strip (scaled per tunnel room)
     {
         MeshData& m = set.meshes[MESH_ABYSS_GAP];
         appendBox(m, {0.0f, -0.95f, 0.0f}, {1.0f, 1.8f, 1.0f});
     }
 
-    // NEW: Circular Tower Wall & True Round Spiral Staircase!
+    // Circular Tower Wall & True Round Spiral Staircase!
     buildTowerWall(set.meshes[MESH_TOWER_WALL]);
     buildSpiralStaircase(set.meshes[MESH_SPIRAL_STAIRCASE]);
 
