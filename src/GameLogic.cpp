@@ -447,23 +447,16 @@ void GameLogic::updateMovement(GameState& s, const InputState& in, float dt) {
 }
 
 void GameLogic::updateAutoPickup(GameState& s) {
-    for (auto& pk : s.world.pickups) {
+    RoomData& r = s.world.getRoomMut(s.currentRoom);
+    for (auto& pk : r.pickups) {
         if (pk.collected) continue;
-        if (glm::distance(glm::vec2(s.playerPos.x, s.playerPos.z), glm::vec2(pk.pos.x, pk.pos.z)) < 1.25f &&
-            std::abs(s.playerBaseY - pk.pos.y) < 1.3f) {
-            pk.collected = true;
-            bool dupTool = (pk.item == ItemType::Spade && s.hasSpade) ||
-                           (pk.item == ItemType::Pickaxe && s.hasPickaxe) ||
-                           (pk.item == ItemType::Lamp && s.hasLamp) ||
-                           (pk.item == ItemType::Fuse && s.hasFuse);
-            if (!dupTool) addItem(s, pk.item);) {
+        if (glm::distance(glm::vec2(s.playerPos.x, s.playerPos.z), glm::vec2(pk.pos.x, pk.pos.z)) < 1.15f) {
             pk.collected = true; addItem(s, pk.item); startAnim(s, PlayerAnim::Pickup, 0.46f, pk.item);
-            s.emitAudio(AudioEventType::Pickup, 1.0f);
             spawnBurst(s, pk.pos + glm::vec3(0, 0.3f, 0), isOrganItem(pk.item) ? glm::vec4(0.42f,1,0.72f,0.95f) : glm::vec4(1,0.86f,0.42f,0.95f), 18, 3, 1.8f);
             if (isOrganItem(pk.item)) { pushToast(s, std::string("Organ: ") + itemName(pk.item) + " (" + std::to_string(organCount(s)) + "/5)!"); s.bpm = std::max(BPM_BASE, s.bpm - 12.0f); }
             else pushToast(s, std::string("Picked up ") + itemName(pk.item));
             updateObjective(s); return;
-        }}
+        }
     }
 }
 
