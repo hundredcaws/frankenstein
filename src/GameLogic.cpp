@@ -457,6 +457,7 @@ void GameLogic::updateActionAnim(GameState& s, float dt) {
                 s.bonkWorldPos = headPos + glm::vec3(0, 0.35f, 0); s.bonkTimer = 0.72f; s.bpm = std::max(BPM_BASE, s.bpm - 6.0f);
                 if (e.hp <= 0) {
                     s.bonkText = (e.type == EnemyType::Ghost) ? "BANISHED!" : "SMASHED!";
+                    s.emitAudio(AudioEventType::EnemyHit, 1.0f, 0.0f);
                     spawnBurst(s, e.pos + glm::vec3(0,0.85f,0), e.type == EnemyType::Ghost ? glm::vec4(0.30f,0.95f,0.78f,0.85f) : glm::vec4(0.75f,0.68f,0.56f,0.9f), 26, (e.type == EnemyType::Ghost ? 3u : 6u), 2.4f);
                     s.bpm = std::max(BPM_BASE, s.bpm - 10.0f); pushToast(s, e.type == EnemyType::Ghost ? "Ghost banished!" : "Enemy defeated!", 1.8f);
                     s.enemies.erase(s.enemies.begin() + static_cast<std::ptrdiff_t>(i)); continue;
@@ -619,6 +620,7 @@ void GameLogic::handleInteract(GameState& s) {
                 startAnim(s, PlayerAnim::Unlock, 0.48f, needed); consumeItem(s, needed); di.state = DoorState::Open;
                 if (di.targetRoom >= 0) s.world.getRoomMut(di.targetRoom).doors[static_cast<int>(oppositeDir(static_cast<Direction>(d)))].state = DoorState::Open;
                 spawnBurst(s, dp + glm::vec3(0,1.2f,0), glm::vec4(keyColorRGB(di.lockColor),1), 18, 4, 2.2f);
+                s.emitAudio(AudioEventType::KeyUnlock, 1.0f, 0.0f);
                 pushToast(s, std::string("Unlocked door with ") + itemName(needed) + "!"); updateObjective(s); return;
             } else { startAnim(s, PlayerAnim::Unlock, 0.34f, held); pushToast(s, std::string("Locked! Requires ") + itemName(needed)); return; }
         }
@@ -627,6 +629,7 @@ void GameLogic::handleInteract(GameState& s) {
                 startAnim(s, PlayerAnim::Bash, 0.52f, ItemType::Pickaxe); di.state = DoorState::Open;
                 if (di.targetRoom >= 0) s.world.getRoomMut(di.targetRoom).doors[static_cast<int>(oppositeDir(static_cast<Direction>(d)))].state = DoorState::Open;
                 s.lightningFlash = 0.25f; s.cameraShakeTimer = 0.16f; s.cameraShakeAmp = 0.22f;
+                s.emitAudio(AudioEventType::PickaxeBreak, 1.0f, 0.0f);
                 pushToast(s, "Cracked wall shattered!"); spawnBurst(s, dp + glm::vec3(0,1,0), {0.55f,0.52f,0.48f,0.85f}, 28, 2, 2.8f); return;
             } else { startAnim(s, PlayerAnim::Swing, 0.46f, held); pushToast(s, "Cracked wall - find the Iron Pickaxe!"); return; }
         }
@@ -699,6 +702,7 @@ void GameLogic::handleInteract(GameState& s) {
     if (held == ItemType::Elixir) {
         startAnim(s, PlayerAnim::Drink, 0.52f, ItemType::Elixir); consumeItem(s, ItemType::Elixir);
         s.bpm = std::max(BPM_BASE, s.bpm - 75.0f); spawnBurst(s, pp + glm::vec3(0,1.2f,0), {0.32f,0.98f,0.85f,0.9f}, 14, 3, 1.5f);
+        s.emitAudio(AudioEventType::CalmPotion, 1.0f, 0.0f);
         pushToast(s, "Drank Calming Elixir! Heart rate steadied."); return;
     }
 
