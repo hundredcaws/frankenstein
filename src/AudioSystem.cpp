@@ -2,10 +2,13 @@
 #include "miniaudio.h"
 #include "AudioSystem.h"
 
+#include <atomic>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace fk {
@@ -13,21 +16,21 @@ namespace fk {
     constexpr int MAX_VOICES         = 12;
     constexpr int EVENT_TYPE_COUNT   = static_cast<int>(AudioEventType::Count);
 
-    struct AudioSample {
+    struct WavSample {
         std::vector<float> pcm; // stereo, 48000 Hz, f32
         ma_uint64 frames = 0;
     };
 
     struct ActiveVoice {
-        AudioEventType type       = AudioEventType::None;
-        float delayLeft           = 0.0f;
-        float age                 = 0.0f;
-        float duration            = 0.0f;
-        float intensity           = 1.0f;
-        float pitchRatio          = 1.0f;
-        uint32_t rng              = 0x12345678u;
-        const AudioSample* sample = nullptr;
-        double fracCursor         = 0.0;
+        AudioEventType type    = AudioEventType::None;
+        float delayLeft        = 0.0f;
+        float age              = 0.0f;
+        float duration         = 0.0f;
+        float intensity        = 1.0f;
+        float pitchRatio       = 1.0f;
+        uint32_t rng           = 0x12345678u;
+        const WavSample* sample = nullptr;
+        double fracCursor      = 0.0;
     };
 
     inline uint32_t nextRng(uint32_t& state) {
@@ -43,7 +46,7 @@ namespace fk {
     }
 
     inline int eventIndex(AudioEventType t) {
-        int idx = static_cast<int>(t);
+        const int idx = static_cast<int>(t);
         return (idx >= 0 && idx < EVENT_TYPE_COUNT) ? idx : 0;
     }
 
@@ -92,24 +95,26 @@ namespace fk {
         std::atomic<float> ghostThreat{0.0f};
         std::atomic<bool>  muted{false};
 
+        // Prosta kolejka wejściowa z wątku gry do wątku audio
         std::atomic<uint32_t> writeIdx{0};
         std::atomic<uint32_t> readIdx{0};
         AudioEvent ring[MAX_PENDING_EVENTS]{};
 
+        // Stan syntezy (tylko wewnątrz callbacku audio)
         ActiveVoice voices[MAX_VOICES]{};
         double humPhase       = 0.0;
         double heartbeatTimer = 0.0;
         double heartbeatPulse = 0.0;
         uint32_t synthRng     = 0x9E3779B9u;
 
-        std::array<std::vector<AudioSample>, EVENT_TYPE_COUNT> samplesByType{};
+        std::array<std::vector<WavSample>, EVENT_TYPE_COUNT> samplesByType{};
         std::array<size_t, EVENT_TYPE_COUNT> roundRobin{};
 
         void pushEvent(const AudioEvent& ev) {
             uint32_t w = writeIdx.load(std::memory_order_relaxed);
             uint32_t next = (w + 1u) % MAX_PENDING_EVENTS;
             if (next == readIdx.load(std::memory_order_acquire)) {
-                return;
+                return; // kolejka pełna — pomiń zamiast blokować
             }
             ring[w] = ev;
             writeIdx.store(next, std::memory_order_release);
@@ -144,7 +149,7 @@ namespace fk {
                 v.type       = ev.type;
                 v.delayLeft  = ev.delay < 0.0f ? 0.0f : ev.delay;
                 v.age        = 0.0f;
-                v.intensity  = std::max(ev.intensity, 0.25f);
+                v.intensity  = std::max(ev.intensity, 0.5f);
                 v.rng        = nextRng(synthRng) ^ (v.rng + 0x27D4EB2Du);
                 v.sample     = nullptr;
                 v.fracCursor = 0.0;
@@ -153,7 +158,7 @@ namespace fk {
                 const int idx = eventIndex(ev.type);
                 const float jitter = PITCH_JITTER_BY_TYPE[idx];
                 if (jitter > 0.0f) {
-                    float u = static_cast<float>(nextRng(synthRng) & 0xFFFFu) / 65535.0f;
+                    const float u = static_cast<float>(nextRng(synthRng) & 0xFFFFu) / 65535.0f;
                     v.pitchRatio = 1.0f + (u * 2.0f - 1.0f) * jitter;
                 }
 
@@ -192,11 +197,10 @@ namespace fk {
 
             impl->drainEventsToVoices();
 
-            const bool  isMuted  = impl->muted.load(std::memory_order_relaxed);
-            const float bpm      = impl->targetBpm.load(std::memory_order_relaxed);
-            const float humLevel = impl->coilHum.load(std::memory_order_relaxed);
-            const float threat   = impl->ghostThreat.load(std::memory_order_relaxed);
-
+            const bool  isMuted     = impl->muted.load(std::memory_order_relaxed);
+            const float bpm         = impl->targetBpm.load(std::memory_order_relaxed);
+            const float humLevel    = impl->coilHum.load(std::memory_order_relaxed);
+            const float threat      = impl->ghostThreat.load(std::memory_order_relaxed);
             const double beatPeriod = 60.0 / (bpm < 40.0f ? 40.0 : (bpm > 190.0f ? 190.0 : bpm));
 
             for (ma_uint32 i = 0; i < frameCount; ++i) {
@@ -204,6 +208,7 @@ namespace fk {
                 float mixL = 0.0f;
                 float mixR = 0.0f;
 
+                // 1. Przydźwięk cewek (50 Hz + lekka harmoniczna)
                 if (humLevel > 0.001f) {
                     double s50  = std::sin(impl->humPhase);
                     double s150 = std::sin(impl->humPhase * 3.0);
@@ -212,6 +217,7 @@ namespace fk {
                     if (impl->humPhase > 6.283185307179586) impl->humPhase -= 6.283185307179586;
                 }
 
+                // 2. Tętno gdy wróg blisko
                 if (threat > 0.05f) {
                     impl->heartbeatTimer += dt;
                     if (impl->heartbeatTimer >= beatPeriod) {
@@ -226,6 +232,7 @@ namespace fk {
                     }
                 }
 
+                // 3. Zdarzenia jednorazowe
                 for (auto& v : impl->voices) {
                     if (v.type == AudioEventType::None) continue;
                     if (v.delayLeft > 0.0f) {
@@ -234,7 +241,7 @@ namespace fk {
                     }
 
                     const int idx = eventIndex(v.type);
-                    const float typeGain = GAIN_BY_TYPE[idx] * v.intensity;
+                    const float gain = GAIN_BY_TYPE[idx] * v.intensity;
 
                     if (v.sample != nullptr) {
                         const size_t i0 = static_cast<size_t>(v.fracCursor);
@@ -242,10 +249,8 @@ namespace fk {
                             const float frac = static_cast<float>(v.fracCursor - static_cast<double>(i0));
                             const float* p0 = &v.sample->pcm[i0 * 2];
                             const float* p1 = &v.sample->pcm[(i0 + 1) * 2];
-
-                            mixL += (p0[0] + (p1[0] - p0[0]) * frac) * typeGain;
-                            mixR += (p0[1] + (p1[1] - p0[1]) * frac) * typeGain;
-
+                            mixL += (p0[0] + (p1[0] - p0[0]) * frac) * gain;
+                            mixR += (p0[1] + (p1[1] - p0[1]) * frac) * gain;
                             v.fracCursor += static_cast<double>(v.pitchRatio);
                             continue;
                         }
@@ -268,13 +273,13 @@ namespace fk {
                     switch (v.type) {
                         case AudioEventType::Thunder:      mix += n * env * v.intensity * 0.35f; break;
                         case AudioEventType::CoilZap:      mix += n * env * v.intensity * 0.25f; break;
-                        case AudioEventType::DialClick:    mix += std::sin(v.age * 6.2831853f * 950.0f) * env * env * v.intensity * 0.2f; break;
+                        case AudioEventType::DialClick:    mix += std::sin(v.age * 6.2831853f * 950.0f) * env * env * v.intensity * 0.20f; break;
                         case AudioEventType::Pickup:       mix += std::sin(v.age * 6.2831853f * (320.0f + p * 420.0f)) * env * v.intensity * 0.18f; break;
                         case AudioEventType::DoorUnlock:   mix += std::sin(v.age * 6.2831853f * (140.0f + (p > 0.5f ? 90.0f : 0.0f))) * env * v.intensity * 0.22f; break;
-                        case AudioEventType::PuzzleSolved: mix += std::sin(v.age * 6.2831853f * (220.0f * (1.0f + std::floor(p * 3.0f) * 0.25f))) * env * v.intensity * 0.2f; break;
+                        case AudioEventType::PuzzleSolved: mix += std::sin(v.age * 6.2831853f * (220.0f * (1.0f + std::floor(p * 3.0f) * 0.25f))) * env * v.intensity * 0.20f; break;
                         case AudioEventType::ShovelDig:    mix += n * env * env * v.intensity * 0.28f; break;
                         case AudioEventType::PickaxeBreak: mix += n * env * v.intensity * 0.35f; break;
-                        case AudioEventType::KeyUnlock:    mix += std::sin(v.age * 6.2831853f * 190.0f) * env * v.intensity * 0.22f; break;
+                        case AudioEventType::KeyUnlock:    mix += std::sin(v.age * 6.2831853f * (160.0f + (p > 0.4f ? 110.0f : 0.0f))) * env * v.intensity * 0.22f; break;
                         case AudioEventType::EnemyHit:     mix += std::sin(v.age * 6.2831853f * (190.0f - p * 90.0f)) * env * v.intensity * 0.25f; break;
                         case AudioEventType::EnemyKill:    mix += std::sin(v.age * 6.2831853f * (120.0f - p * 70.0f)) * env * v.intensity * 0.30f; break;
                         case AudioEventType::PlayerHurt:   mix += (n * 0.4f + std::sin(v.age * 6.2831853f * 160.0f) * 0.6f) * env * v.intensity * 0.30f; break;
@@ -287,7 +292,8 @@ namespace fk {
                 float left  = mixL + mix;
                 float right = mixR + mix;
                 if (isMuted) {
-                    left = right = 0.0f;
+                    left  = 0.0f;
+                    right = 0.0f;
                 }
                 out[i * 2 + 0] = std::tanh(left);
                 out[i * 2 + 1] = std::tanh(right);
@@ -296,7 +302,7 @@ namespace fk {
     };
 
     namespace {
-        bool loadWavStereo48k(const char* path, AudioSample& out) {
+        bool loadWavStereo48k(const char* path, WavSample& out) {
             ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 2, 48000);
             ma_decoder decoder;
             if (ma_decoder_init_file(path, &cfg, &decoder) != MA_SUCCESS) {
@@ -356,11 +362,20 @@ namespace fk {
         };
 
         for (const auto& spec : assets) {
-            AudioSample s;
-            if (loadWavStereo48k(spec.path, s)) {
+            WavSample s;
+            const bool ok = loadWavStereo48k(spec.path, s);
+            std::printf("[Audio] %s: %s (%llu frames)\n",
+                        ok ? "LOADED" : "FAILED", spec.path, static_cast<unsigned long long>(s.frames));
+            if (FILE* f = std::fopen("audio_debug.txt", "a")) {
+                std::fprintf(f, "[Audio] %s: %s (%llu frames)\n",
+                             ok ? "LOADED" : "FAILED", spec.path, static_cast<unsigned long long>(s.frames));
+                std::fclose(f);
+            }
+            if (ok) {
                 impl->samplesByType[eventIndex(spec.type)].push_back(std::move(s));
             }
         }
+        std::fflush(stdout);
 
         if (ma_device_init(nullptr, &cfg, &impl->device) != MA_SUCCESS) {
             delete impl;
