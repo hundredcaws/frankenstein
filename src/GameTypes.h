@@ -16,10 +16,6 @@
 
 namespace fk {
 
-constexpr int GRID_W = 6;
-constexpr int GRID_H = 6;
-constexpr int ROOM_COUNT = GRID_W * GRID_H;
-
 constexpr int ROOM_W = 14;
 constexpr int ROOM_D = 12;
 constexpr float TILE_SIZE = 1.0f;
@@ -27,10 +23,10 @@ constexpr float WALL_HEIGHT = 3.5f;
 constexpr float CUTAWAY_HEIGHT = 0.48f;
 constexpr float DOOR_HALF_W = 1.25f;
 
-constexpr float ROOM_MIN_X = -0.5f * ROOM_W * TILE_SIZE;
-constexpr float ROOM_MAX_X =  0.5f * ROOM_W * TILE_SIZE;
-constexpr float ROOM_MIN_Z = -0.5f * ROOM_D * TILE_SIZE;
-constexpr float ROOM_MAX_Z =  0.5f * ROOM_D * TILE_SIZE;
+constexpr float WORLD_MIN_X = -56.0f;
+constexpr float WORLD_MAX_X =  56.0f;
+constexpr float WORLD_MIN_Z = -44.0f;
+constexpr float WORLD_MAX_Z =  44.0f;
 
 constexpr uint32_t MAX_GPU_LIGHTS = 16;
 constexpr uint32_t MAX_PARTICLES = 2048;
@@ -68,8 +64,14 @@ enum class PropType : uint8_t {
     Crate, TeslaCoil, OperatingSlab, SanctuaryArch, PrisonCell, SwitchConsole,
     Puddle, IronGate, Moonbeam, Brazier, Sarcophagus, Rubble, SkullPile,
     Bookshelf, ChainHang, CrossBroken, Ditch, WallMoss, FloorMoss,
-    CrumblePillar, // Shaking stone pillar over abyss!
-    AbyssGap       // Full-width chasm crossing a narrow tunnel!
+    CrumblePillar,
+    AbyssGap,
+    Fountain,
+    MoatBridge,
+    Mausoleum,
+    BanquetTable,
+    Watchtower,
+    Stairs
 };
 
 enum class GamePhase : uint8_t { Title = 0, Playing, Paused, Victory, GameOver };
@@ -116,6 +118,12 @@ enum MeshId : uint32_t {
     MESH_SKEL_THIGH_R,
     MESH_SKEL_SHIN_R,
     MESH_DITCH_WATER,
+    MESH_FOUNTAIN,
+    MESH_MOAT_BRIDGE,
+    MESH_MAUSOLEUM,
+    MESH_BANQUET_TABLE,
+    MESH_WATCHTOWER,
+    MESH_STAIRS,
     MESH_COUNT
 };
 
@@ -217,7 +225,6 @@ inline const char* qualityName(QualityLevel q) {
 
 inline Direction oppositeDir(Direction d) { return static_cast<Direction>((static_cast<uint8_t>(d) + 2) & 3); }
 
-struct DoorInfo { DoorState state = DoorState::Solid; int targetRoom = -1; KeyColor lockColor = KeyColor::None; };
 struct WorldPickup { ItemType item = ItemType::None; glm::vec3 pos{0.0f}; bool collected = false; bool hiddenInGrave = false; };
 
 struct PropInstance {
@@ -234,43 +241,73 @@ struct PropInstance {
     int crumbleState = 0;   // 0=solid, 1=shaking, 2=collapsed
     float crumbleTimer = 0.0f;
     int dialIndex = -1;     // 0, 1, 2 for Tower Lab Tesla puzzle coils!
+    bool isWallProp = false;
+    bool alwaysCutaway = false;
+    float cutFactor = 0.0f;
+};
+
+struct FloorRect {
+    float minX = 0.0f, maxX = 0.0f;
+    float minZ = 0.0f, maxZ = 0.0f;
+    float y = 0.0f;
+    uint32_t texLayer = TEX_FLAGSTONE;
+    glm::vec3 tint{1.0f};
+    float rough = 0.95f;
+    float metal = 0.0f;
+    bool isWater = false;
+    bool isMoat = false;
+    bool isAbyss = false;
+    bool walkable = true;
+};
+
+struct WallSegment {
+    glm::vec3 pos{0.0f};
+    float length = 1.0f;
+    float thickness = 0.54f;
+    float yaw = 0.0f;
+    bool isHorizontal = true;
+    uint32_t texLayer = TEX_GOTHIC_BRICK;
+    glm::vec3 tint{0.92f};
+    bool alwaysCutaway = false;
+    bool neverCutaway = false;
+    bool hasFenceSpikes = false;
+    bool isIronFence = false;
+    float cutFactor = 0.0f; // 0 = full 3.5m height, 1 = 0.52m cutaway
+};
+
+struct WorldDoor {
+    glm::vec3 pos{0.0f};
+    float yaw = 0.0f;
+    bool isHorizontal = true;
+    DoorState state = DoorState::Open;
+    KeyColor lockColor = KeyColor::None;
+    bool alwaysCutaway = false;
+    bool neverCutaway = false;
+    float cutFactor = 0.0f;
+};
+
+struct WorldZone {
+    int id = 0;
+    std::string name;
+    ZoneType zone = ZoneType::Graveyard;
+    RoomShape shape = RoomShape::Standard;
+    float minX = 0.0f, maxX = 0.0f;
+    float minZ = 0.0f, maxZ = 0.0f;
+    float radius = 0.0f;
+    glm::vec2 center{0.0f};
+    bool outdoor = false;
+    bool dark = false;
+    bool visited = false;
 };
 
 struct EnemySpawn { EnemyType type = EnemyType::Ghost; glm::vec3 pos{0.0f}; glm::vec3 patrolA{0.0f}; glm::vec3 patrolB{0.0f}; };
 struct PrisonerInfo { bool present = false; glm::vec3 pos{0.0f}; bool freed = false; ItemType rewardItem = ItemType::Elixir; std::string message; };
 struct LightDef { glm::vec3 pos{0.0f}; glm::vec3 color{1.0f}; float intensity = 1.0f; float radius = 6.0f; float flicker = 0.0f; };
 
-struct RoomData {
-    int id = 0;
-    int gx = 0;
-    int gy = 0;
-    ZoneType zone = ZoneType::Graveyard;
-    RoomShape shape = RoomShape::Standard;
-    float minX = ROOM_MIN_X;
-    float maxX = ROOM_MAX_X;
-    float minZ = ROOM_MIN_Z;
-    float maxZ = ROOM_MAX_Z;
-    float towerRadius = 5.4f;
-    std::string name;
-    bool dark = false;
-    bool outdoor = false;
-    bool hasSanctuary = false;
-    glm::vec3 sanctuaryPos{0.0f};
-    bool hasFrankieSlab = false;
-    glm::vec3 slabPos{0.0f};
-    bool hasSwitchConsole = false;
-    glm::vec3 switchPos{0.0f};
-    std::array<DoorInfo, 4> doors{};
-    std::vector<PropInstance> props;
-    std::vector<WorldPickup> pickups;
-    std::vector<EnemySpawn> enemySpawns;
-    std::vector<LightDef> lights;
-    PrisonerInfo prisoner;
-};
-
 struct EnemyEntity {
     EnemyType type = EnemyType::Ghost;
-    glm::vec3 pos{0.0f}; glm::vec3 vel{0.0f}; glm::vec3 patrolA{0.0f}; glm::vec3 patrolB{0.0f};
+    glm::vec3 pos{0.0f}; glm::vec3 vel{0.0f}; glm::vec3 homePos{0.0f};
+    glm::vec3 patrolA{0.0f}; glm::vec3 patrolB{0.0f};
     float yaw = 0.0f; float animPhase = 0.0f; bool goingToB = true; bool alert = false;
     float attackCooldown = 0.0f; float stunTimer = 0.0f; float hitReactTimer = 0.0f; float hitReactYaw = 0.0f;
     int hp = 3;

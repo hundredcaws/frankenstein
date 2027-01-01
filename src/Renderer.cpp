@@ -10,20 +10,26 @@
 #include <cstring>
 
 #if defined(_WIN32)
-constexpr uint32_t FK_KEY_TAB = VK_TAB;
-constexpr uint32_t FK_KEY_F1  = VK_F1;
-constexpr uint32_t FK_KEY_F2  = VK_F2;
-constexpr uint32_t FK_KEY_V   = 0x56;
+constexpr uint32_t FK_KEY_TAB   = VK_TAB;
+constexpr uint32_t FK_KEY_F1    = VK_F1;
+constexpr uint32_t FK_KEY_F2    = VK_F2;
+constexpr uint32_t FK_KEY_V     = 0x56;
+constexpr uint32_t FK_KEY_SPACE = VK_SPACE;
+constexpr uint32_t FK_KEY_M     = 0x4D;
 #elif defined(VK_USE_PLATFORM_WAYLAND_KHR)
-constexpr uint32_t FK_KEY_TAB = KEY_TAB;
-constexpr uint32_t FK_KEY_F1  = KEY_F1;
-constexpr uint32_t FK_KEY_F2  = KEY_F2;
-constexpr uint32_t FK_KEY_V   = KEY_V;
+constexpr uint32_t FK_KEY_TAB   = KEY_TAB;
+constexpr uint32_t FK_KEY_F1    = KEY_F1;
+constexpr uint32_t FK_KEY_F2    = KEY_F2;
+constexpr uint32_t FK_KEY_V     = KEY_V;
+constexpr uint32_t FK_KEY_SPACE = KEY_SPACE;
+constexpr uint32_t FK_KEY_M     = KEY_M;
 #else
-constexpr uint32_t FK_KEY_TAB = 0x17;
-constexpr uint32_t FK_KEY_F1  = 0x43;
-constexpr uint32_t FK_KEY_F2  = 0x44;
-constexpr uint32_t FK_KEY_V   = 0x37;
+constexpr uint32_t FK_KEY_TAB   = 0x17;
+constexpr uint32_t FK_KEY_F1    = 0x43;
+constexpr uint32_t FK_KEY_F2    = 0x44;
+constexpr uint32_t FK_KEY_V     = 0x37;
+constexpr uint32_t FK_KEY_SPACE = 0x41;
+constexpr uint32_t FK_KEY_M     = 0x3A;
 #endif
 
 namespace {
@@ -67,24 +73,6 @@ inline bool worldToScreen(const glm::vec3& wp, const glm::mat4& viewProj, float 
     outPos.x = (ndc.x * 0.5f + 0.5f) * W;
     outPos.y = (ndc.y * 0.5f + 0.5f) * H;
     return true;
-}
-
-inline glm::vec3 roomDoorWorldPos(const fk::RoomData& r, fk::Direction d) {
-    if (r.shape == fk::RoomShape::CircularTower) {
-        switch (d) {
-            case fk::Direction::North: return {0.0f, 0.0f, -r.towerRadius};
-            case fk::Direction::South: return {0.0f, 0.0f,  r.towerRadius};
-            case fk::Direction::East:  return { r.towerRadius, 0.0f, 0.0f};
-            case fk::Direction::West:  return {-r.towerRadius, 0.0f, 0.0f};
-        }
-    }
-    switch (d) {
-        case fk::Direction::North: return {0.0f, 0.0f, r.minZ};
-        case fk::Direction::South: return {0.0f, 0.0f, r.maxZ};
-        case fk::Direction::East:  return {r.maxX, 0.0f, 0.0f};
-        case fk::Direction::West:  return {r.minX, 0.0f, 0.0f};
-    }
-    return {0.0f, 0.0f, 0.0f};
 }
 
 inline const char* romanStr(int v) { return (v == 1) ? "I" : (v == 2 ? "II" : "III"); }
@@ -134,10 +122,108 @@ void drawItemIcon(ImDrawList* dl, fk::ItemType item, ImVec2 c, float s) {
     }
 }
 
+void drawWorldMapRegion(
+    ImDrawList* dl, const fk::GameState& game,
+    ImVec2 center, ImVec2 size, float worldScale, glm::vec2 focusWorld, bool showLabels)
+{
+    dl->PushClipRect(ImVec2(center.x - size.x * 0.5f, center.y - size.y * 0.5f),
+                     ImVec2(center.x + size.x * 0.5f, center.y + size.y * 0.5f), true);
+
+    auto toMap = [&](float wx, float wz) -> ImVec2 {
+        return ImVec2(center.x + (wx - focusWorld.x) * worldScale,
+                      center.y + (wz - focusWorld.y) * worldScale);
+    };
+
+    // Draw Moat rivers
+    for (const auto& fl : game.world.floors) {
+        if (!fl.isMoat) continue;
+        ImVec2 a = toMap(fl.minX, fl.minZ), b = toMap(fl.maxX, fl.maxZ);
+        dl->AddRectFilled(a, b, IM_COL32(22, 46, 78, 220));
+    }
+
+    // Draw Bridges
+    for (const auto& br : game.world.bridges) {
+        ImVec2 a = toMap(br.minX, br.minZ), b = toMap(br.maxX, br.maxZ);
+        dl->AddRectFilled(a, b, IM_COL32(138, 124, 96, 235));
+    }
+
+    // Draw Zones
+    for (const auto& wz : game.world.zones) {
+        ImU32 col = IM_COL32(34, 40, 48, 160);
+        if (wz.visited || showLabels) {
+            if (wz.zone == fk::ZoneType::Graveyard) col = IM_COL32(42, 74, 54, wz.visited ? 225 : 135);
+            else if (wz.zone == fk::ZoneType::Castle) col = IM_COL32(94, 72, 54, wz.visited ? 225 : 135);
+            else if (wz.zone == fk::ZoneType::Crypt) col = IM_COL32(36, 56, 82, wz.visited ? 225 : 135);
+            else if (wz.zone == fk::ZoneType::Sanctuary) col = IM_COL32(38, 148, 172, wz.visited ? 240 : 150);
+            else col = IM_COL32(118, 64, 172, wz.visited ? 240 : 165);
+        }
+        if (wz.shape == fk::RoomShape::CircularTower) {
+            ImVec2 c = toMap(wz.center.x, wz.center.y);
+            dl->AddCircleFilled(c, wz.radius * worldScale, col, 20);
+            dl->AddCircle(c, wz.radius * worldScale, IM_COL32(215, 198, 152, 200), 20, 1.5f);
+        } else {
+            ImVec2 a = toMap(wz.minX, wz.minZ), b = toMap(wz.maxX, wz.maxZ);
+            dl->AddRectFilled(a, b, col, 2.0f);
+            dl->AddRect(a, b, IM_COL32(180, 165, 130, 120), 2.0f, 0, 1.0f);
+        }
+    }
+
+    // Draw Wall Segments
+    for (const auto& w : game.world.walls) {
+        float hx = w.isHorizontal ? w.length * 0.5f : 0.25f;
+        float hz = w.isHorizontal ? 0.25f : w.length * 0.5f;
+        ImVec2 a = toMap(w.pos.x - hx, w.pos.z - hz);
+        ImVec2 b = toMap(w.pos.x + hx, w.pos.z + hz);
+        dl->AddLine(w.isHorizontal ? ImVec2(a.x, 0.5f * (a.y + b.y)) : ImVec2(0.5f * (a.x + b.x), a.y),
+                    w.isHorizontal ? ImVec2(b.x, 0.5f * (a.y + b.y)) : ImVec2(0.5f * (a.x + b.x), b.y),
+                    w.isIronFence ? IM_COL32(140, 158, 185, 200) : IM_COL32(228, 214, 178, 220),
+                    std::max(1.5f, worldScale * 0.35f));
+    }
+
+    // Draw Locked/Cracked Doors
+    for (const auto& d : game.world.doors) {
+        if (d.state == fk::DoorState::Open) continue;
+        ImVec2 p = toMap(d.pos.x, d.pos.z);
+        glm::vec3 rgb = (d.state == fk::DoorState::Cracked) ? glm::vec3(0.95f, 0.52f, 0.22f) : fk::keyColorRGB(d.lockColor);
+        dl->AddCircleFilled(p, std::max(3.0f, worldScale * 0.65f),
+            ImGui::ColorConvertFloat4ToU32(ImVec4(rgb.r, rgb.g, rgb.b, 1.0f)));
+    }
+
+    // Draw Zone Labels on full Automap
+    if (showLabels) {
+        for (const auto& wz : game.world.zones) {
+            ImVec2 p = toMap(wz.center.x, wz.center.y);
+            ImVec2 ts = ImGui::CalcTextSize(wz.name.c_str());
+            dl->AddText(ImVec2(p.x - ts.x * 0.5f + 1, p.y - ts.y * 0.5f + 1), IM_COL32(0, 0, 0, 220), wz.name.c_str());
+            dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y - ts.y * 0.5f),
+                        wz.id == game.currentZoneIdx ? IM_COL32(255, 228, 110, 255) : IM_COL32(236, 228, 205, 230),
+                        wz.name.c_str());
+        }
+    }
+
+    // Lab target beacon
+    ImVec2 labP = toMap(game.world.slabPos.x, game.world.slabPos.z);
+    dl->AddCircle(labP, 5.5f + 2.0f * std::sin(game.totalTime * 4.0f), IM_COL32(140, 255, 190, 210), 14, 1.8f);
+
+    // Click move marker
+    if (game.hasMoveTarget) {
+        ImVec2 mp = toMap(game.moveTarget.x, game.moveTarget.z);
+        dl->AddCircle(mp, 4.5f, IM_COL32(255, 220, 110, 210), 10, 1.4f);
+    }
+
+    // Player Marker + Facing Triangle
+    ImVec2 pp = toMap(game.playerPos.x, game.playerPos.z);
+    float dirX = std::sin(game.playerYaw), dirZ = std::cos(game.playerYaw);
+    dl->AddCircleFilled(pp, 4.2f, IM_COL32(255, 240, 165, 255));
+    dl->AddLine(pp, ImVec2(pp.x + dirX * 9.0f, pp.y + dirZ * 9.0f), IM_COL32(255, 255, 255, 255), 2.2f);
+
+    dl->PopClipRect();
+}
+
 } // namespace
 
 FrankensteinApp::FrankensteinApp() : VulkanExampleBase() {
-    title = "Bride of Frankenstein";
+    title = "Bride of Frankenstein — Open Castle World";
     name = "frankenstein";
     apiVersion = VK_API_VERSION_1_0;
     settings.overlay = false;
@@ -145,6 +231,7 @@ FrankensteinApp::FrankensteinApp() : VulkanExampleBase() {
     width = 1280;
     height = 720;
     logic.init(game);
+    camFollowPos = game.playerPos + glm::vec3(0.0f, 0.85f, 0.0f);
 }
 
 FrankensteinApp::~FrankensteinApp() {
@@ -502,7 +589,6 @@ void FrankensteinApp::clearOffscreenDefaults() {
 void FrankensteinApp::createOffscreenTargets() {
     uint32_t w = std::max(1u, width), h = std::max(1u, height);
     ssaoWidth = std::max(1u, w / 2); ssaoHeight = std::max(1u, h / 2);
-    // Pełna rozdzielczość odbić planarnych — ostra woda w każdej komnacie (pass działa tylko gdy roomHasPuddle == true i quality < Fast)
     reflectWidth = w; reflectHeight = h;
     createImage2D(prepassNormalRT, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     createImage2D(prepassDepthRT, w, h, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -967,23 +1053,39 @@ void FrankensteinApp::windowResized() {
 
 void FrankensteinApp::keyPressed(uint32_t keyCode) {
     if (keyCode == KEY_E) pendingInput.interactPressed = true;
-    if (keyCode == FK_KEY_V) { pendingInput.jumpPressed = true; pendingInput.startPressed = true; }
+    if (keyCode == FK_KEY_SPACE || keyCode == FK_KEY_V) { pendingInput.jumpPressed = true; pendingInput.startPressed = true; }
     if (keyCode == FK_KEY_TAB || keyCode == KEY_Q) pendingInput.cyclePressed = true;
     if (keyCode == KEY_ENTER) pendingInput.startPressed = true;
     if (keyCode == KEY_ESCAPE || keyCode == KEY_P) pendingInput.pausePressed = true;
     if (keyCode == KEY_R) pendingInput.restartPressed = true;
     if (keyCode == FK_KEY_F1) cycleQuality();
     if (keyCode == FK_KEY_F2) pendingInput.debugWarpPressed = true;
+    if (keyCode == FK_KEY_M) pendingInput.mapTogglePressed = true;
 }
 
 void FrankensteinApp::gatherInput(fk::InputState& in) {
     in = pendingInput; pendingInput = {};
     in.up = isKeyDown(KEY_W) || isKeyDown(KEY_UP); in.down = isKeyDown(KEY_S) || isKeyDown(KEY_DOWN);
     in.left = isKeyDown(KEY_A) || isKeyDown(KEY_LEFT); in.right = isKeyDown(KEY_D) || isKeyDown(KEY_RIGHT);
+
+    if (uiInitialized && hasValidViewProj && mouseState.buttons.left &&
+        !ImGui::GetIO().WantCaptureMouse && game.phase == fk::GamePhase::Playing && !game.showAutomap) {
+        float wF = static_cast<float>(std::max(1u, width)), hF = static_cast<float>(std::max(1u, height));
+        float ndcX = (mouseState.position.x / wF) * 2.0f - 1.0f;
+        float ndcY = (mouseState.position.y / hF) * 2.0f - 1.0f;
+        glm::mat4 invVP = glm::inverse(currentUBO.viewProj);
+        glm::vec4 p0 = invVP * glm::vec4(ndcX, ndcY, 0.0f, 1.0f); p0 /= p0.w;
+        glm::vec4 p1 = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f); p1 /= p1.w;
+        glm::vec3 dir = glm::vec3(p1 - p0);
+        if (std::abs(dir.y) > 1e-4f) {
+            float t = (game.playerBaseY - p0.y) / dir.y;
+            in.clickWorldPos = glm::vec3(p0) + dir * t;
+            in.clickMoveActive = true;
+        }
+    }
 }
 
-void FrankensteinApp::updateFrameUBO(uint32_t frameIdx) {
-    const fk::RoomData& r = logic.activeRoom(game);
+void FrankensteinApp::updateFrameUBO(uint32_t frameIdx, float dt) {
     float wF = static_cast<float>(std::max(1u, width)), hF = static_cast<float>(std::max(1u, height));
     float aspect = wF / hF;
 
@@ -994,42 +1096,65 @@ void FrankensteinApp::updateFrameUBO(uint32_t frameIdx) {
         shake.z = std::cos(game.totalTime * 79.0f) * game.cameraShakeAmp * fade;
     }
 
-    glm::vec3 baseTarget(0.0f, 0.85f, -0.25f);
-    if (game.phase == fk::GamePhase::Victory && r.hasFrankieSlab) {
-        baseTarget = glm::mix(baseTarget, r.slabPos + glm::vec3(0.0f, 1.35f, 0.0f), glm::clamp(game.victoryTimer * 0.7f, 0.0f, 1.0f));
+    glm::vec3 desiredFollow = game.playerPos + glm::vec3(0.0f, 0.85f + game.playerBaseY * 0.85f, -0.20f);
+    if (game.phase == fk::GamePhase::Victory) {
+        desiredFollow = glm::mix(desiredFollow, game.world.slabPos + glm::vec3(0.0f, 1.35f, 0.0f), glm::clamp(game.victoryTimer * 0.7f, 0.0f, 1.0f));
     }
-    glm::vec3 target = baseTarget + glm::vec3(game.roomSlideOffset.x + shake.x, 0.0f, game.roomSlideOffset.y + shake.z);
+    camFollowPos = glm::mix(camFollowPos, desiredFollow, 1.0f - std::exp(-10.0f * std::max(dt, 0.001f)));
+
+    glm::vec3 target = camFollowPos + glm::vec3(shake.x, 0.0f, shake.z);
     glm::vec3 camPos = target + glm::vec3(16.0f, 14.5f, 16.0f);
-    float halfH = 7.35f * game.cameraZoomMul, halfW = halfH * aspect;
+    float halfH = 8.40f * game.cameraZoomMul, halfW = halfH * aspect;
 
     glm::mat4 view = glm::lookAt(camPos, target, glm::vec3(0.0f, 1.0f, 0.0f));
-    glm::mat4 proj = glm::orthoRH(-halfW, halfW, -halfH, halfH, 1.0f, 65.0f); proj[1][1] *= -1.0f;
+    glm::mat4 proj = glm::orthoRH(-halfW, halfW, -halfH, halfH, 1.0f, 75.0f); proj[1][1] *= -1.0f;
     glm::mat4 refView = glm::lookAt(glm::vec3(camPos.x, -camPos.y, camPos.z), glm::vec3(target.x, -target.y, target.z), glm::vec3(0.0f, 1.0f, 0.0f));
     glm::mat4 refViewProj = proj * refView;
 
+    // Texel-snapped directional moonlight shadow following the player seamlessly across the whole world
     glm::vec3 moonDir = glm::normalize(glm::vec3(0.76f, 0.46f, 0.44f));
-    glm::mat4 lView = glm::lookAt(moonDir * 24.0f, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-    glm::mat4 lProj = glm::orthoRH(-12.0f, 12.0f, -12.0f, 12.0f, 2.0f, 48.0f); lProj[1][1] *= -1.0f;
+    glm::vec3 snapCenter = glm::vec3(camFollowPos.x, 0.0f, camFollowPos.z);
+    glm::mat4 lViewRaw = glm::lookAt(snapCenter + moonDir * 26.0f, snapCenter, glm::vec3(0.0f, 1.0f, 0.0f));
+    float shadowOrthoHalf = 16.0f;
+    float texelUnits = (shadowOrthoHalf * 2.0f) / float(fk::SHADOW_MAP_SIZE);
+    glm::vec4 lsOrigin = lViewRaw * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    lsOrigin.x = std::round(lsOrigin.x / texelUnits) * texelUnits;
+    lsOrigin.y = std::round(lsOrigin.y / texelUnits) * texelUnits;
+    glm::mat4 lView = lViewRaw;
+    glm::vec4 snappedZero = glm::inverse(lViewRaw) * lsOrigin;
+    glm::vec3 snCenter = snapCenter - glm::vec3(snappedZero);
+    // Keep camera smooth via standard texel rounding along light right/up axes
+    glm::vec3 lRight = glm::normalize(glm::cross(glm::vec3(0,1,0), moonDir));
+    glm::vec3 lUp    = glm::cross(moonDir, lRight);
+    float rx = std::floor(glm::dot(snapCenter, lRight) / texelUnits) * texelUnits;
+    float ry = std::floor(glm::dot(snapCenter, lUp)    / texelUnits) * texelUnits;
+    glm::vec3 lTarget = lRight * rx + lUp * ry;
+    lView = glm::lookAt(lTarget + moonDir * 26.0f, lTarget, glm::vec3(0.0f, 1.0f, 0.0f));
+    (void)snCenter;
+    glm::mat4 lProj = glm::orthoRH(-shadowOrthoHalf, shadowOrthoHalf, -shadowOrthoHalf, shadowOrthoHalf, 2.0f, 56.0f); lProj[1][1] *= -1.0f;
 
     currentUBO = {};
     currentUBO.view = view; currentUBO.proj = proj; currentUBO.invProj = glm::inverse(proj);
     currentUBO.viewProj = proj * view; currentUBO.lightViewProj = lProj * lView; currentUBO.reflectViewProj = refViewProj;
     currentUBO.camPosTime = glm::vec4(camPos, game.totalTime);
     currentUBO.screenParams = glm::vec4(wF, hF, 1.0f / wF, 1.0f / hF);
+    hasValidViewProj = true;
 
-    float moonInt = r.outdoor ? 2.65f : (r.zone == fk::ZoneType::Crypt ? 0.14f : 0.48f);
+    bool outdoor = game.currentOutdoor;
+    float moonInt = outdoor ? 2.65f : (game.currentZoneType == fk::ZoneType::Crypt ? 0.14f : 0.48f);
     currentUBO.moonDirIntensity = glm::vec4(moonDir, moonInt);
     currentUBO.moonColorFlash = glm::vec4(0.56f, 0.68f, 1.0f, game.lightningFlash);
 
-    glm::vec3 ambient = r.outdoor ? glm::vec3(0.028f, 0.036f, 0.072f)
-        : (r.zone == fk::ZoneType::Crypt ? glm::vec3(0.012f, 0.016f, 0.022f)
-        : (r.zone == fk::ZoneType::Sanctuary ? glm::vec3(0.028f, 0.044f, 0.068f)
-        : (r.zone == fk::ZoneType::TowerLab ? glm::vec3(0.038f, 0.034f, 0.076f)
+    glm::vec3 ambient = outdoor ? glm::vec3(0.028f, 0.036f, 0.072f)
+        : (game.currentZoneType == fk::ZoneType::Crypt ? glm::vec3(0.012f, 0.016f, 0.022f)
+        : (game.currentZoneType == fk::ZoneType::Sanctuary ? glm::vec3(0.028f, 0.044f, 0.068f)
+        : (game.currentZoneType == fk::ZoneType::TowerLab ? glm::vec3(0.038f, 0.034f, 0.076f)
         : glm::vec3(0.036f, 0.028f, 0.032f))));
-    float fogDens = r.outdoor ? 0.016f : (r.zone == fk::ZoneType::Crypt ? 0.028f : 0.012f);
+    float fogDens = outdoor ? 0.014f : (game.currentZoneType == fk::ZoneType::Crypt ? 0.024f : 0.011f);
     currentUBO.ambientFogDensity = glm::vec4(ambient, fogDens);
-    float darkness = (r.dark && !game.hasLamp) ? 0.92f : 0.0f;
-    glm::vec3 fogCol = r.outdoor ? glm::vec3(0.014f, 0.020f, 0.044f) : (r.zone == fk::ZoneType::Crypt ? glm::vec3(0.008f, 0.012f, 0.016f) : glm::vec3(0.012f, 0.011f, 0.020f));
+    float darkness = (game.currentDark && !game.hasLamp) ? 0.92f : 0.0f;
+    glm::vec3 fogCol = outdoor ? glm::vec3(0.014f, 0.020f, 0.044f)
+        : (game.currentZoneType == fk::ZoneType::Crypt ? glm::vec3(0.008f, 0.012f, 0.016f) : glm::vec3(0.012f, 0.011f, 0.020f));
     currentUBO.fogColorDarkness = glm::vec4(fogCol, darkness);
     currentUBO.playerPosLamp = glm::vec4(game.playerPos, game.hasLamp ? 1.0f : 0.0f);
 
@@ -1040,36 +1165,58 @@ void FrankensteinApp::updateFrameUBO(uint32_t frameIdx) {
         currentUBO.lights[lCount].colorIntensity = glm::vec4(col, inten);
         lCount++;
     };
+
     float py = game.playerBaseY + game.playerJumpY;
     float bpmNorm = glm::clamp((game.bpm - fk::BPM_BASE) / (fk::BPM_FATAL - fk::BPM_BASE), 0.0f, 1.0f);
     if (game.hasLamp) {
         float flk = 1.0f + (0.07f + 0.09f * bpmNorm) * std::sin(game.totalTime * (11.0f + 9.0f * bpmNorm))
                   + 0.04f * std::sin(game.totalTime * 23.0f) + 0.06f * game.heartbeatPulse * bpmNorm;
         pushLight(game.lampWorldPos, glm::vec3(1.0f, 0.68f, 0.28f), 7.8f * flk, 11.5f);
-    } else if (r.dark) {
+    } else if (game.currentDark) {
         pushLight(game.playerPos + glm::vec3(0.0f, 1.2f + py, 0.0f), glm::vec3(0.55f, 0.62f, 0.90f), 1.6f, 4.4f);
     } else {
-        pushLight(game.playerPos + glm::vec3(0.0f, 1.2f + py, 0.0f), glm::vec3(0.75f, 0.80f, 1.0f), 0.7f, 4.8f);
+        pushLight(game.playerPos + glm::vec3(0.0f, 1.2f + py, 0.0f), glm::vec3(0.75f, 0.80f, 1.0f), 0.75f, 4.8f);
     }
-    for (const auto& l : r.lights) {
+
+    // Gather closest dynamic world lights within 26m of camera target
+    struct CandLight { float d2; const fk::LightDef* l; };
+    std::vector<CandLight> cands;
+    cands.reserve(game.world.lights.size());
+    for (const auto& l : game.world.lights) {
+        float dx = l.pos.x - camFollowPos.x, dz = l.pos.z - camFollowPos.z;
+        float d2 = dx * dx + dz * dz;
+        if (d2 < 26.0f * 26.0f) cands.push_back({ d2, &l });
+    }
+    std::sort(cands.begin(), cands.end(), [](const CandLight& a, const CandLight& b) { return a.d2 < b.d2; });
+    for (const auto& c : cands) {
+        if (lCount >= static_cast<int>(fk::MAX_GPU_LIGHTS) - 2) break;
+        const fk::LightDef& l = *c.l;
         float flk = 1.0f;
         if (l.flicker > 0.01f) flk += 0.16f * std::sin(game.totalTime * (5.5f + l.flicker * 2.5f) + l.pos.x) + 0.09f * std::sin(game.totalTime * 17.0f + l.pos.z * 2.1f);
-        float vb = (game.phase == fk::GamePhase::Victory && r.hasFrankieSlab) ? 2.15f : 1.0f;
+        float vb = (game.phase == fk::GamePhase::Victory && glm::distance(glm::vec2(l.pos.x, l.pos.z), glm::vec2(game.world.slabPos.x, game.world.slabPos.z)) < 14.0f) ? 2.15f : 1.0f;
         pushLight(l.pos, l.color, l.intensity * flk * vb * 1.65f, l.radius * 1.15f);
     }
+
     for (const auto& e : game.enemies) {
-        if (e.type == fk::EnemyType::Ghost) pushLight(e.pos + glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.24f, 0.92f, 0.76f), 2.8f, 5.5f);
+        if (e.type == fk::EnemyType::Ghost) {
+            float dx = e.pos.x - camFollowPos.x, dz = e.pos.z - camFollowPos.z;
+            if (dx * dx + dz * dz < 22.0f * 22.0f)
+                pushLight(e.pos + glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.24f, 0.92f, 0.76f), 2.8f, 5.5f);
+        }
     }
 
     glm::vec3 psPos(0.0f); float psRad = 0.0f;
-    if (game.hasLamp && lCount > 0) { psPos = glm::vec3(currentUBO.lights[0].posRadius); psRad = currentUBO.lights[0].posRadius.w; }
-    else if (!r.lights.empty()) {
-        size_t b = 0; for (size_t k = 1; k < r.lights.size(); ++k) if (r.lights[k].intensity > r.lights[b].intensity) b = k;
-        psPos = r.lights[b].pos; psRad = r.lights[b].radius * 1.15f;
+    if (game.hasLamp && lCount > 0) {
+        psPos = glm::vec3(currentUBO.lights[0].posRadius);
+        psRad = currentUBO.lights[0].posRadius.w;
+    } else if (!cands.empty()) {
+        psPos = cands[0].l->pos;
+        psRad = cands[0].l->radius * 1.15f;
     }
     currentUBO.pointShadowPosRad = glm::vec4(psPos, psRad);
-    int packedW = (game.phase == fk::GamePhase::Victory ? 1 : 0) | (static_cast<int>(quality) << 1) | (roomHasPuddle ? 8 : 0);
-    currentUBO.counts = glm::ivec4(lCount, r.outdoor ? 1 : 0, game.inSanctuary ? 1 : 0, packedW);
+
+    int packedW = (game.phase == fk::GamePhase::Victory ? 1 : 0) | (static_cast<int>(quality) << 1) | (hasWaterVisible ? 8 : 0);
+    currentUBO.counts = glm::ivec4(lCount, outdoor ? 1 : 0, game.inSanctuary ? 1 : 0, packedW);
     memcpy(frameUBOs[frameIdx].mapped, &currentUBO, sizeof(fk::FrameUBO));
 
     reflectUBO = currentUBO; reflectUBO.view = refView; reflectUBO.viewProj = refViewProj;
@@ -1089,123 +1236,147 @@ void FrankensteinApp::updateFrameUBO(uint32_t frameIdx) {
 
 void FrankensteinApp::buildSceneDraws(float dt) {
     opaqueDraws.clear(); alphaDraws.clear(); fireInstances.clear(); volItems.clear();
-    roomHasPuddle = false;
+    hasWaterVisible = false;
 
-    const fk::RoomData& r = logic.activeRoom(game);
-    auto addFlame = [&](glm::vec3 pos, float w, float h, float seed, float inten) {
-        if (fireInstances.size() < fk::MAX_FIRE_FLAMES) fireInstances.push_back({ pos, w, h, seed, inten, 1.0f });
+    const float cullR = 29.0f;
+    auto inRangePt = [&](float x, float z, float extra = 0.0f) {
+        float dx = x - camFollowPos.x, dz = z - camFollowPos.z;
+        float r = cullR + extra;
+        return (dx * dx + dz * dz) <= r * r;
+    };
+    auto inRangeBox = [&](float minX, float maxX, float minZ, float maxZ, float pad = 4.0f) {
+        float cx = glm::clamp(camFollowPos.x, minX, maxX);
+        float cz = glm::clamp(camFollowPos.z, minZ, maxZ);
+        float dx = cx - camFollowPos.x, dz = cz - camFollowPos.z;
+        float r = cullR + pad;
+        return (dx * dx + dz * dz) <= r * r;
     };
 
-    float floorTex = fk::TEX_FLAGSTONE, wallTex = fk::TEX_GOTHIC_BRICK;
-    glm::vec3 floorTint(0.88f), wallTint(0.92f);
-    if (r.zone == fk::ZoneType::Graveyard) { floorTex = fk::TEX_GRAVEYARD_DIRT; floorTint = {0.85f, 0.90f, 0.82f}; }
-    else if (r.zone == fk::ZoneType::Crypt) { floorTex = fk::TEX_CRYPT_STONE; wallTex = fk::TEX_CRYPT_STONE; floorTint = {0.72f, 0.84f, 0.80f}; wallTint = {0.76f, 0.84f, 0.82f}; }
-    else if (r.zone == fk::ZoneType::Sanctuary) { floorTex = fk::TEX_MARBLE; wallTex = fk::TEX_PLASTER; floorTint = {0.90f, 0.95f, 1.0f}; }
-    else if (r.zone == fk::ZoneType::TowerLab) { floorTex = fk::TEX_MARBLE; floorTint = {0.82f, 0.84f, 0.92f}; }
-    else if (r.id == fk::WorldData::roomId(3, 2)) { floorTex = fk::TEX_WOOD_PLANKS; floorTint = {0.62f, 0.44f, 0.30f}; wallTint = {0.88f, 0.80f, 0.72f}; }
-    else if (r.id == fk::WorldData::roomId(3, 1)) { floorTex = fk::TEX_MARBLE; floorTint = {0.62f, 0.78f, 0.68f}; wallTint = {0.78f, 0.86f, 0.78f}; }
+    auto addFlame = [&](glm::vec3 pos, float w, float h, float seed, float inten) {
+        if (fireInstances.size() < fk::MAX_FIRE_FLAMES && inRangePt(pos.x, pos.z, 2.0f))
+            fireInstances.push_back({ pos, w, h, seed, inten, 1.0f });
+    };
 
-    if (r.shape == fk::RoomShape::CircularTower) {
-        opaqueDraws.push_back({ fk::MESH_TOWER_WALL, makePC(glm::mat4(1.0f), {0.82f,0.80f,0.86f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.94f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.02f, 0.24f), true, true });
-        opaqueDraws.push_back({ fk::MESH_SPIRAL_STAIRCASE, makePC(glm::mat4(1.0f), {0.76f,0.78f,0.82f,1}, {0,0,0,fk::TEX_FLAGSTONE}, 0.90f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.02f, 0.22f), true, true });
-        opaqueDraws.push_back({ fk::MESH_TORCH_STAND, makePC(makeTransform({-3.6f, 2.3f, -3.5f}, 0.75f), {0.65f,0.58f,0.52f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.50f, 0.85f), false, true });
-        addFlame({-3.3f, 2.75f, -3.2f}, 0.34f, 0.68f, 1.4f, 1.65f);
-        opaqueDraws.push_back({ fk::MESH_TORCH_STAND, makePC(makeTransform({ 3.6f, 2.3f, -3.5f}, -0.75f), {0.65f,0.58f,0.52f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.50f, 0.85f), false, true });
-        addFlame({ 3.3f, 2.75f, -3.2f}, 0.34f, 0.68f, 3.8f, 1.65f);
-    } else {
-        float rw = r.maxX - r.minX, rd = r.maxZ - r.minZ;
-        glm::vec3 skirtScale(rw / float(fk::ROOM_W), 1.0f, rd / float(fk::ROOM_D));
-        opaqueDraws.push_back({ fk::MESH_DIORAMA_SKIRT, makePC(makeTransform({0,0,0}, 0.0f, skirtScale), {0.38f,0.36f,0.42f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.95f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.1f), false, false });
+    // 1. Continuous World Floors, Moat & Abyss Gaps
+    for (const auto& fl : game.world.floors) {
+        if (!inRangeBox(fl.minX, fl.maxX, fl.minZ, fl.maxZ)) continue;
+        float w = fl.maxX - fl.minX, d = fl.maxZ - fl.minZ;
+        float cx = 0.5f * (fl.minX + fl.maxX), cz = 0.5f * (fl.minZ + fl.maxZ);
 
-        bool hasRoyalCarpet = (r.id == fk::WorldData::roomId(2,3) || r.id == fk::WorldData::roomId(3,3) || r.id == fk::WorldData::roomId(2,2));
-        int tilesX = std::max(1, static_cast<int>(std::round(rw)));
-        int tilesZ = std::max(1, static_cast<int>(std::round(rd)));
-        struct FloorCell { bool valid = true; bool used = false; float tex = 0.0f; glm::vec3 tint{1.0f}; float rough = 0.95f; };
-        std::vector<FloorCell> grid(static_cast<size_t>(tilesX * tilesZ));
-        for (int z = 0; z < tilesZ; ++z) for (int x = 0; x < tilesX; ++x) {
-            FloorCell& c = grid[static_cast<size_t>(z * tilesX + x)];
-            float wx = r.minX + (x + 0.5f), wz = r.minZ + (z + 0.5f);
-            for (const auto& pr : r.props) {
-                if (pr.type == fk::PropType::AbyssGap && std::abs(wx - pr.pos.x) < pr.scale.x * 0.47f && std::abs(wz - pr.pos.z) < pr.scale.z * 0.47f) { c.valid = false; break; }
-            }
-            if (!c.valid) continue;
-            c.tex = floorTex; c.tint = floorTint;
-            c.rough = (c.tex == static_cast<float>(fk::TEX_WOOD_PLANKS)) ? 1.25f : 0.95f;
-            if (r.zone == fk::ZoneType::Graveyard && (std::abs(wx) < 1.6f || std::abs(wz) < 1.5f)) { c.tex = fk::TEX_FLAGSTONE; c.tint = {0.86f, 0.90f, 0.98f}; c.rough = 0.95f; }
-            else if (hasRoyalCarpet && (std::abs(wx) < 1.35f || std::abs(wz) < 1.25f)) { c.tex = fk::TEX_FABRIC; c.tint = {0.48f, 0.08f, 0.11f}; c.rough = 1.15f; }
-        }
-        auto sameCell = [](const FloorCell& a, const FloorCell& b) {
-            return b.valid && !b.used && a.tex == b.tex && a.rough == b.rough &&
-                   std::abs(a.tint.r - b.tint.r) < 1e-4f && std::abs(a.tint.g - b.tint.g) < 1e-4f && std::abs(a.tint.b - b.tint.b) < 1e-4f;
-        };
-        for (int z = 0; z < tilesZ; ++z) for (int x = 0; x < tilesX; ++x) {
-            const FloorCell& seed = grid[static_cast<size_t>(z * tilesX + x)];
-            if (!seed.valid || seed.used) continue;
-            int w = 1; while (x + w < tilesX && sameCell(seed, grid[static_cast<size_t>(z * tilesX + x + w)])) ++w;
-            int h = 1;
-            while (z + h < tilesZ) {
-                bool rowOk = true;
-                for (int k = 0; k < w; ++k) if (!sameCell(seed, grid[static_cast<size_t>((z + h) * tilesX + x + k)])) { rowOk = false; break; }
-                if (!rowOk) break;
-                ++h;
-            }
-            for (int dz = 0; dz < h; ++dz) for (int dx = 0; dx < w; ++dx) grid[static_cast<size_t>((z + dz) * tilesX + x + dx)].used = true;
+        if (fl.isWater) {
+            hasWaterVisible = true;
+            alphaDraws.push_back({ fk::MESH_DITCH_WATER,
+                makePC(makeTransform({cx, fl.y - 0.075f, cz}, 0.0f, {w / 1.73f, 1.0f, d / 0.81f}),
+                       {0.42f,0.56f,0.78f,0.88f}, {0,0,0,fk::TEX_EMISSIVE_GLASS}, 0.04f, 0.0f, 1.0f, fk::MAT_FLAG_PUDDLE),
+                false, false });
+        } else if (fl.isAbyss) {
+            opaqueDraws.push_back({ fk::MESH_ABYSS_GAP,
+                makePC(makeTransform({cx, fl.y, cz}, 0.0f, {w, 1.0f, d}),
+                       {0.02f,0.02f,0.04f,1}, {0,0,0,fk::TEX_CRYPT_STONE}, 1.0f, 0.0f, 1.0f, fk::MAT_FLAG_UNLIT),
+                false, false });
+        } else {
             opaqueDraws.push_back({ fk::MESH_FLOOR_TILE,
-                makePC(makeTransform({r.minX + x + 0.5f * float(w), 0.0f, r.minZ + z + 0.5f * float(h)}, 0.0f, {float(w), 1.0f, float(h)}),
-                       glm::vec4(seed.tint, 1.0f), glm::vec4(0,0,0,seed.tex), seed.rough,
-                       (seed.tex == static_cast<float>(fk::TEX_FABRIC) ? 0.0f : 1.0f), 1.0f, fk::MAT_FLAG_WORLD_UV, 0.03f, 0.12f),
+                makePC(makeTransform({cx, fl.y, cz}, 0.0f, {w, 1.0f, d}),
+                       glm::vec4(fl.tint, 1.0f), glm::vec4(0,0,0, static_cast<float>(fl.texLayer)),
+                       fl.rough, fl.metal, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.025f, 0.12f),
                 false, false });
         }
+    }
 
-        for (float sx : { r.minX, r.maxX }) for (float sz : { r.minZ, r.maxZ }) {
-            bool isFar = (sz < 0.0f && sx < 0.0f) || (sz < 0.0f && sx > 0.0f) || (sx < 0.0f && sz > 0.0f);
-            opaqueDraws.push_back({ fk::MESH_BUTTRESS,
-                makePC(makeTransform({sx, 0.0f, sz}, 0.0f, {0.82f, isFar ? 1.0f : 0.24f, 0.82f}), glm::vec4(wallTint * 0.92f, 1.0f), glm::vec4(0,0,0,wallTex), 0.95f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.22f),
-                isFar, isFar });
+    // 2. Wieza Piorunow Circular Spiral Tower
+    if (inRangePt(game.world.towerCenter.x, game.world.towerCenter.z, 7.0f)) {
+        glm::mat4 twM = makeTransform(game.world.towerCenter);
+        opaqueDraws.push_back({ fk::MESH_TOWER_WALL, makePC(twM, {0.82f,0.80f,0.86f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.94f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.02f, 0.24f), true, true });
+        opaqueDraws.push_back({ fk::MESH_SPIRAL_STAIRCASE, makePC(twM, {0.76f,0.78f,0.82f,1}, {0,0,0,fk::TEX_FLAGSTONE}, 0.90f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.02f, 0.22f), true, true });
+    }
+
+    // 3. Dynamic Diablo-style Wall Cutaway
+    float blendRate = 1.0f - std::exp(-12.0f * std::max(dt, 0.001f));
+    auto shouldCutAt = [&](glm::vec3 p, float halfSpan) -> bool {
+        float dx = p.x - game.playerPos.x, dz = p.z - game.playerPos.z;
+        float fwdCam = (dx + dz) * 0.7071f;
+        float latCam = std::abs((dx - dz) * 0.7071f);
+        return (fwdCam > -1.0f && fwdCam < 10.5f && latCam < (5.2f + halfSpan));
+    };
+
+    for (auto& ws : game.world.walls) {
+        if (!inRangePt(ws.pos.x, ws.pos.z, ws.length * 0.5f + 2.0f)) continue;
+        float tgt = ws.alwaysCutaway ? 1.0f : (ws.neverCutaway ? 0.0f : (shouldCutAt(ws.pos, ws.length * 0.45f) ? 1.0f : 0.0f));
+        ws.cutFactor = glm::mix(ws.cutFactor, tgt, blendRate);
+
+        if (ws.isIronFence) {
+            opaqueDraws.push_back({ fk::MESH_FENCE_SPIKES,
+                makePC(makeTransform(ws.pos, ws.yaw, {ws.length, 1.35f, 1.35f}),
+                       {0.55f,0.58f,0.64f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.42f, 0.92f),
+                true, true });
+            continue;
         }
 
-        auto addWallRun = [&](fk::Direction d) {
-            const auto& door = r.doors[static_cast<int>(d)];
-            bool isNear = (d == fk::Direction::South || d == fk::Direction::East);
-            bool horiz  = (d == fk::Direction::North || d == fk::Direction::South);
-            int len = horiz ? tilesX : tilesZ;
-            float wallYaw = horiz ? 0.0f : glm::half_pi<float>();
-            fk::MeshId segMesh = isNear ? fk::MESH_WALL_CUTAWAY : fk::MESH_WALL_FULL;
-            float flags = static_cast<float>(static_cast<int>(fk::MAT_FLAG_WORLD_UV) | (isNear ? static_cast<int>(fk::MAT_FLAG_CUTAWAY) : 0));
+        bool useCut = (ws.cutFactor >= 0.5f);
+        fk::MeshId segMesh = useCut ? fk::MESH_WALL_CUTAWAY : fk::MESH_WALL_FULL;
+        float flags = static_cast<float>(static_cast<int>(fk::MAT_FLAG_WORLD_UV) | (useCut ? static_cast<int>(fk::MAT_FLAG_CUTAWAY) : 0));
+        float sy = useCut ? 1.0f : glm::mix(1.0f, 0.25f, ws.cutFactor * 2.0f);
+        opaqueDraws.push_back({ segMesh,
+            makePC(makeTransform(ws.pos, ws.yaw, {ws.length, sy, 1.0f}),
+                   glm::vec4(ws.tint, 1.0f), glm::vec4(0,0,0, static_cast<float>(ws.texLayer)),
+                   1.0f, 1.0f, 1.0f, flags, 0.03f, 0.18f),
+            !useCut, !useCut });
 
-            for (int i = 0; i < len; ++i) {
-                float coord = (horiz ? r.minX : r.minZ) + (i + 0.5f);
-                if ((door.state != fk::DoorState::Solid) && (std::abs(coord) < fk::DOOR_HALF_W + 0.15f)) continue;
-                glm::vec3 p = horiz ? glm::vec3(coord, 0.0f, (d == fk::Direction::North) ? r.minZ : r.maxZ)
-                                    : glm::vec3((d == fk::Direction::West) ? r.minX : r.maxX, 0.0f, coord);
-                opaqueDraws.push_back({ segMesh, makePC(makeTransform(p, wallYaw), glm::vec4(wallTint, 1.0f), glm::vec4(0,0,0,wallTex), 1.0f, 1.0f, 1.0f, flags, 0.03f, 0.18f), !isNear, !isNear });
-                if (r.outdoor && !isNear) opaqueDraws.push_back({ fk::MESH_FENCE_SPIKES, makePC(makeTransform(p + glm::vec3(0, fk::WALL_HEIGHT + 0.12f, 0), wallYaw), {0.55f,0.58f,0.64f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.42f, 0.92f, 1.0f, 0.0f, 0.0f, 0.35f), true, true });
-            }
-            if (door.state != fk::DoorState::Solid) {
-                glm::vec3 dp = roomDoorWorldPos(r, d);
-                if (!isNear) opaqueDraws.push_back({ fk::MESH_WALL_ARCH, makePC(makeTransform(dp, wallYaw), {0.95f,0.92f,0.98f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.95f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.025f, 0.25f), true, true });
-                if (door.state == fk::DoorState::Locked) {
-                    glm::vec3 lc = fk::keyColorRGB(door.lockColor);
-                    opaqueDraws.push_back({ fk::MESH_DOOR, makePC(makeTransform(dp, wallYaw, {1.0f, isNear ? 0.36f : 1.0f, 1.0f}), glm::vec4(lc * 0.62f, 1.0f), glm::vec4(lc * 0.14f, fk::TEX_WOOD_PLANKS), 0.72f, 0.25f, 1.0f, 0.0f, 0.0f, 0.45f), !isNear, !isNear });
-                } else if (door.state == fk::DoorState::Cracked) {
-                    opaqueDraws.push_back({ fk::MESH_WALL_CRACKED, makePC(makeTransform(dp, wallYaw, {1.0f, isNear ? 0.35f : 1.0f, 1.0f}), {0.76f,0.72f,0.68f,1}, {0.16f,0.11f,0.05f,fk::TEX_CRYPT_STONE}, 1.0f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.02f, 0.25f), !isNear, !isNear });
-                } else if (door.state == fk::DoorState::Open) {
-                    opaqueDraws.push_back({ fk::MESH_THRESHOLD_STEP, makePC(makeTransform(dp, wallYaw), {0.86f,0.86f,0.92f,1}, {0.06f,0.08f,0.14f,fk::TEX_FLAGSTONE}, 0.72f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.28f), false, true });
-                }
-            }
-        };
-        for (int d = 0; d < 4; ++d) addWallRun(static_cast<fk::Direction>(d));
+        if (ws.hasFenceSpikes && !useCut) {
+            opaqueDraws.push_back({ fk::MESH_FENCE_SPIKES,
+                makePC(makeTransform(ws.pos + glm::vec3(0, fk::WALL_HEIGHT * sy + 0.12f, 0), ws.yaw, {ws.length, 1.0f, 1.0f}),
+                       {0.55f,0.58f,0.64f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.42f, 0.92f),
+                true, true });
+        }
     }
 
-    if (quality < fk::QualityLevel::Fast && (r.zone == fk::ZoneType::Graveyard || r.zone == fk::ZoneType::Crypt || r.zone == fk::ZoneType::Sanctuary || r.zone == fk::ZoneType::TowerLab)) {
-        glm::vec3 mCol = (r.zone == fk::ZoneType::Sanctuary) ? glm::vec3(0.28f,0.56f,0.72f) : (r.zone == fk::ZoneType::Crypt ? glm::vec3(0.16f,0.28f,0.26f) : (r.zone == fk::ZoneType::TowerLab ? glm::vec3(0.28f,0.24f,0.52f) : glm::vec3(0.18f,0.24f,0.38f)));
+    // 4. Doors & Archways
+    for (auto& wd : game.world.doors) {
+        if (!inRangePt(wd.pos.x, wd.pos.z, 3.0f)) continue;
+        float tgt = wd.alwaysCutaway ? 1.0f : (wd.neverCutaway ? 0.0f : (shouldCutAt(wd.pos, 1.5f) ? 1.0f : 0.0f));
+        wd.cutFactor = glm::mix(wd.cutFactor, tgt, blendRate);
+        bool isCut = (wd.cutFactor >= 0.5f);
+
+        if (!isCut) {
+            opaqueDraws.push_back({ fk::MESH_WALL_ARCH,
+                makePC(makeTransform(wd.pos, wd.yaw), {0.95f,0.92f,0.98f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK},
+                       0.95f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.025f, 0.25f),
+                true, true });
+        }
+        float sy = glm::mix(1.0f, 0.34f, wd.cutFactor);
+        if (wd.state == fk::DoorState::Locked) {
+            glm::vec3 lc = fk::keyColorRGB(wd.lockColor);
+            opaqueDraws.push_back({ fk::MESH_DOOR,
+                makePC(makeTransform(wd.pos, wd.yaw, {1.0f, sy, 1.0f}),
+                       glm::vec4(lc * 0.62f, 1.0f), glm::vec4(lc * 0.14f, fk::TEX_WOOD_PLANKS), 0.72f, 0.25f, 1.0f, 0.0f, 0.0f, 0.45f),
+                !isCut, !isCut });
+        } else if (wd.state == fk::DoorState::Cracked) {
+            opaqueDraws.push_back({ fk::MESH_WALL_CRACKED,
+                makePC(makeTransform(wd.pos, wd.yaw, {1.0f, sy, 1.0f}),
+                       {0.76f,0.72f,0.68f,1}, {0.16f,0.11f,0.05f,fk::TEX_CRYPT_STONE}, 1.0f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.02f, 0.25f),
+                !isCut, !isCut });
+        } else {
+            opaqueDraws.push_back({ fk::MESH_THRESHOLD_STEP,
+                makePC(makeTransform(wd.pos, wd.yaw), {0.86f,0.86f,0.92f,1}, {0.06f,0.08f,0.14f,fk::TEX_FLAGSTONE},
+                       0.72f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.28f),
+                false, true });
+        }
+    }
+
+    // Ground mist in nearby atmospheric zones
+    if (quality < fk::QualityLevel::Fast && (game.currentOutdoor || game.currentZoneType == fk::ZoneType::Crypt || game.currentZoneType == fk::ZoneType::Sanctuary || game.currentZoneType == fk::ZoneType::TowerLab)) {
+        glm::vec3 mCol = (game.currentZoneType == fk::ZoneType::Sanctuary) ? glm::vec3(0.28f,0.56f,0.72f)
+                       : (game.currentZoneType == fk::ZoneType::Crypt ? glm::vec3(0.16f,0.28f,0.26f)
+                       : (game.currentZoneType == fk::ZoneType::TowerLab ? glm::vec3(0.28f,0.24f,0.52f) : glm::vec3(0.18f,0.24f,0.38f)));
         mCol *= 0.45f;
-        volItems.push_back({ { glm::vec4(-3.2f, 0.28f, 1.8f, 4.4f), glm::vec4(mCol, 1.0f) } });
-        volItems.push_back({ { glm::vec4( 2.6f, 0.34f,-1.8f, 4.4f), glm::vec4(mCol, 1.0f) } });
+        volItems.push_back({ { glm::vec4(game.playerPos.x - 3.2f, 0.28f, game.playerPos.z + 1.8f, 4.8f), glm::vec4(mCol, 1.0f) } });
+        volItems.push_back({ { glm::vec4(game.playerPos.x + 2.6f, 0.34f, game.playerPos.z - 1.8f, 4.8f), glm::vec4(mCol, 1.0f) } });
     }
 
+    // 5. All World Props (Distance Culled)
     auto puzzleTgt = fk::GameLogic::puzzleTarget();
-    for (const auto& pr : r.props) {
+    for (auto& pr : game.world.props) {
+        if (!inRangePt(pr.pos.x, pr.pos.z, 3.5f)) continue;
         glm::mat4 m = makeTransform(pr.pos, pr.yaw, pr.scale);
         switch (pr.type) {
             case fk::PropType::Gravestone: opaqueDraws.push_back({ fk::MESH_GRAVESTONE, makePC(m, {0.72f,0.74f,0.78f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.92f, 0.0f) }); break;
@@ -1225,10 +1396,12 @@ void FrankensteinApp::buildSceneDraws(float dt) {
                 addFlame(pr.pos + glm::vec3( 0.00f,              2.01f * pr.scale.y, 0.0f), 0.18f, 0.42f, pr.pos.x * 1.7f + 1.9f, 1.55f);
                 addFlame(pr.pos + glm::vec3( 0.34f * pr.scale.x, 1.89f * pr.scale.y, 0.0f), 0.16f, 0.34f, pr.pos.x * 1.7f + 3.4f, 1.30f);
                 break;
-            case fk::PropType::Torch:
+            case fk::PropType::Torch: {
                 opaqueDraws.push_back({ fk::MESH_TORCH_STAND, makePC(m, {0.65f,0.58f,0.52f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.50f, 0.85f), false, true });
-                addFlame(pr.pos + glm::vec3(0.0f, 0.46f * pr.scale.y, 0.40f * pr.scale.z), 0.34f, 0.68f, pr.pos.x * 2.1f + pr.pos.z, 1.65f);
+                glm::vec3 off(std::sin(pr.yaw) * 0.40f * pr.scale.z, 0.46f * pr.scale.y, std::cos(pr.yaw) * 0.40f * pr.scale.z);
+                addFlame(pr.pos + off, 0.34f, 0.68f, pr.pos.x * 2.1f + pr.pos.z, 1.65f);
                 break;
+            }
             case fk::PropType::Brazier:
                 opaqueDraws.push_back({ fk::MESH_BRAZIER, makePC(m, {0.38f,0.36f,0.36f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.38f, 0.92f) });
                 addFlame(pr.pos + glm::vec3(0.0f, 1.05f * pr.scale.y, 0.0f), 0.72f * pr.scale.x, 1.18f * pr.scale.y, pr.pos.x * 1.3f + pr.pos.z * 0.7f, 1.95f);
@@ -1237,7 +1410,7 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             case fk::PropType::TeslaCoil: {
                 float g = 0.55f + 0.45f * std::sin(game.totalTime * 14.0f + pr.pos.x);
                 glm::vec3 em = glm::vec3(0.55f, 0.42f, 1.4f) * g;
-                if (pr.dialIndex >= 0 && r.hasFrankieSlab) {
+                if (pr.dialIndex >= 0) {
                     int lvl = game.coilLevels[pr.dialIndex];
                     em = (lvl == puzzleTgt[pr.dialIndex]) ? (glm::vec3(0.28f, 1.65f, 0.68f) * (0.75f + 0.25f * g))
                                                           : (glm::vec3(0.32f + lvl * 0.20f, 0.28f, 1.25f) * (0.4f + 0.25f * lvl));
@@ -1260,7 +1433,7 @@ void FrankensteinApp::buildSceneDraws(float dt) {
                 break;
             }
             case fk::PropType::Puddle:
-                roomHasPuddle = true;
+                hasWaterVisible = true;
                 alphaDraws.push_back({ fk::MESH_PUDDLE, makePC(m, {0.5f,0.6f,0.85f,0.86f}, {0,0,0,fk::TEX_EMISSIVE_GLASS}, 0.04f, 0.0f, 1.0f, fk::MAT_FLAG_PUDDLE), false, false });
                 break;
             case fk::PropType::Moonbeam: if (quality < fk::QualityLevel::Fast) volItems.push_back({ { glm::vec4(pr.pos, pr.scale.x * 1.15f), glm::vec4(0.54f, 0.68f, 1.0f, 0.0f) } }); break;
@@ -1272,13 +1445,12 @@ void FrankensteinApp::buildSceneDraws(float dt) {
             case fk::PropType::ChainHang: opaqueDraws.push_back({ fk::MESH_CHAIN_HANG, makePC(m, {0.56f,0.58f,0.64f,1}, {0,0,0,fk::TEX_WROUGHT_IRON}, 0.42f, 0.92f), true, true }); break;
             case fk::PropType::CrossBroken: opaqueDraws.push_back({ fk::MESH_CROSS_BROKEN, makePC(m, {0.68f,0.70f,0.74f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.92f, 0.0f) }); break;
             case fk::PropType::Ditch:
-                roomHasPuddle = true;
+                hasWaterVisible = true;
                 opaqueDraws.push_back({ fk::MESH_DITCH, makePC(m, {0.56f,0.58f,0.62f,1}, {0,0,0,fk::TEX_CRYPT_STONE}, 0.52f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.16f), false, false });
                 alphaDraws.push_back({ fk::MESH_DITCH_WATER, makePC(m, {0.42f,0.56f,0.78f,0.88f}, {0,0,0,fk::TEX_EMISSIVE_GLASS}, 0.04f, 0.0f, 1.0f, fk::MAT_FLAG_PUDDLE), false, false });
                 break;
             case fk::PropType::WallMoss: opaqueDraws.push_back({ fk::MESH_WALL_MOSS, makePC(m, {0.16f,0.34f,0.15f,1}, {0,0,0,fk::TEX_GRAVEYARD_DIRT}, 1.15f, 0.0f, 1.0f, 0.0f, 0.0f, 0.14f), false, true }); break;
             case fk::PropType::FloorMoss: opaqueDraws.push_back({ fk::MESH_FLOOR_MOSS, makePC(m, {0.14f,0.30f,0.13f,1}, {0,0,0,fk::TEX_GRAVEYARD_DIRT}, 1.15f, 0.0f, 1.0f, 0.0f, 0.0f, 0.12f), false, false }); break;
-            case fk::PropType::AbyssGap: opaqueDraws.push_back({ fk::MESH_ABYSS_GAP, makePC(m, {0.02f,0.02f,0.04f,1}, {0,0,0,fk::TEX_CRYPT_STONE}, 1.0f, 0.0f, 1.0f, fk::MAT_FLAG_UNLIT), false, false }); break;
             case fk::PropType::CrumblePillar: {
                 if (pr.crumbleState == 2) break;
                 glm::vec3 off(0.0f), em(0.0f);
@@ -1291,15 +1463,42 @@ void FrankensteinApp::buildSceneDraws(float dt) {
                 opaqueDraws.push_back({ fk::MESH_CRUMBLE_PILLAR, makePC(makeTransform(pr.pos + off, pr.yaw, pr.scale), {0.72f,0.70f,0.68f,1}, glm::vec4(em, fk::TEX_CRYPT_STONE), 0.90f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.25f), true, false });
                 break;
             }
+            case fk::PropType::Fountain:
+                opaqueDraws.push_back({ fk::MESH_FOUNTAIN, makePC(m, {0.80f,0.82f,0.86f,1}, {0,0,0,fk::TEX_FLAGSTONE}, 0.85f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.24f) });
+                break;
+            case fk::PropType::MoatBridge:
+                opaqueDraws.push_back({ fk::MESH_MOAT_BRIDGE, makePC(m, {0.82f,0.80f,0.78f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.92f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.20f) });
+                break;
+            case fk::PropType::Mausoleum:
+                opaqueDraws.push_back({ fk::MESH_MAUSOLEUM, makePC(m, {0.76f,0.78f,0.82f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.94f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.24f) });
+                break;
+            case fk::PropType::BanquetTable:
+                opaqueDraws.push_back({ fk::MESH_BANQUET_TABLE, makePC(m, {0.42f,0.25f,0.16f,1}, {0,0,0,fk::TEX_WOOD_PLANKS}, 1.25f, 0.0f) });
+                break;
+            case fk::PropType::Watchtower: {
+                float tgt = pr.alwaysCutaway ? 1.0f : (shouldCutAt(pr.pos, 1.8f) ? 1.0f : 0.0f);
+                pr.cutFactor = glm::mix(pr.cutFactor, tgt, blendRate);
+                float sy = glm::mix(1.0f, 0.22f, pr.cutFactor);
+                opaqueDraws.push_back({ fk::MESH_WATCHTOWER,
+                    makePC(makeTransform(pr.pos, pr.yaw, {pr.scale.x, pr.scale.y * sy, pr.scale.z}),
+                           {0.82f,0.80f,0.84f,1}, {0,0,0,fk::TEX_GOTHIC_BRICK}, 0.94f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.22f),
+                    pr.cutFactor < 0.5f, pr.cutFactor < 0.5f });
+                break;
+            }
+            case fk::PropType::Stairs:
+                opaqueDraws.push_back({ fk::MESH_STAIRS, makePC(m, {0.78f,0.80f,0.84f,1}, {0,0,0,fk::TEX_FLAGSTONE}, 0.90f, 0.0f, 1.0f, fk::MAT_FLAG_WORLD_UV, 0.0f, 0.22f) });
+                break;
+            default: break;
         }
     }
 
-    if (r.hasFrankieSlab) {
+    // 6. Frankie Slab & Cutscene (Laboratorium Glowne)
+    if (inRangePt(game.world.slabPos.x, game.world.slabPos.z, 6.0f)) {
         if (game.organsPlaced) {
             const glm::vec3 jarCols[5] = { {0.92f,0.2f,0.24f}, {0.95f,0.72f,0.78f}, {0.96f,0.46f,0.56f}, {0.74f,0.32f,0.2f}, {0.62f,0.16f,0.28f} };
             for (int o = 0; o < 5; ++o) {
                 float ang = -1.1f + o * 0.55f;
-                glm::vec3 jp = r.slabPos + glm::vec3(std::sin(ang) * 1.65f, 0.12f + 0.05f * std::sin(game.totalTime * 3.0f + o), std::cos(ang) * 1.45f - 0.8f);
+                glm::vec3 jp = game.world.slabPos + glm::vec3(std::sin(ang) * 1.65f, 0.12f + 0.05f * std::sin(game.totalTime * 3.0f + o), std::cos(ang) * 1.45f - 0.8f);
                 glm::mat4 jm = makeTransform(jp, game.totalTime * 1.2f, {0.75f,0.75f,0.75f});
                 opaqueDraws.push_back({ static_cast<fk::MeshId>(fk::MESH_ORGAN_HEART + o), makePC(jm, glm::vec4(jarCols[o], 1), glm::vec4(jarCols[o] * 1.2f, fk::TEX_BONE_FLESH), 0.30f, 0.0f, 1.0f, fk::MAT_FLAG_SSS) });
                 alphaDraws.push_back({ fk::MESH_ORGAN_JAR, makePC(jm, {0.65f,0.94f,1,0.34f}, {0.22f,0.68f,0.85f,fk::TEX_EMISSIVE_GLASS}, 0.10f, 0.1f), false, true });
@@ -1314,7 +1513,7 @@ void FrankensteinApp::buildSceneDraws(float dt) {
 
         float hipY = 1.06f + 0.04f * sitT - 0.06f * standT + 0.16f * std::sin(standT * glm::pi<float>()) + breath;
         float hipZ = 0.42f * sitT + 1.32f * standT;
-        glm::mat4 hipM = makeTransform(r.slabPos + glm::vec3(twitch * 0.35f, hipY, hipZ), twitch * 0.15f);
+        glm::mat4 hipM = makeTransform(game.world.slabPos + glm::vec3(twitch * 0.35f, hipY, hipZ), twitch * 0.15f);
         glm::mat4 torsoM = glm::rotate(hipM, -0.18f + 0.16f * joltT + 1.44f * sitT + (glm::half_pi<float>() - 1.42f) * standT + breath * 1.4f, {1, 0, 0});
         glm::mat4 thighM = glm::rotate(glm::translate(hipM, {0.0f, 0.14f, 0.04f}), -0.18f + 0.18f * sitT + glm::half_pi<float>() * standT, {1, 0, 0});
         glm::mat4 shinM  = glm::rotate(glm::translate(thighM, {0.0f, 0.0f, 0.48f}), 0.28f * joltT * (1.0f - sitT) + glm::half_pi<float>() * sitT * (1.0f - standT), {1, 0, 0});
@@ -1333,11 +1532,16 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         opaqueDraws.push_back({ fk::MESH_FRANKIE_HEAD, skinPC(headM) });
         opaqueDraws.push_back({ fk::MESH_FRANKIE_HAIR, makePC(headM, {0.08f,0.07f,0.09f,1}, {0,0,0,fk::TEX_FABRIC}, 0.60f, 0.08f, 1.0f, 0.0f, 0.0f, 0.40f) });
     }
-    if (r.prisoner.present && !r.prisoner.freed)
-        opaqueDraws.push_back({ fk::MESH_PRISONER, makePC(makeTransform(r.prisoner.pos + glm::vec3(0, std::sin(game.totalTime * 2.2f) * 0.04f, 0)), {0.72f,0.68f,0.60f,1}, {0.10f,0.08f,0.05f,fk::TEX_FABRIC}, 0.9f, 0.0f, 1.0f, fk::MAT_FLAG_VELVET) });
 
-    for (const auto& pk : r.pickups) {
-        if (pk.collected) continue;
+    // 7. Prisoners
+    for (const auto& p : game.world.prisoners) {
+        if (p.present && !p.freed && inRangePt(p.pos.x, p.pos.z, 2.0f))
+            opaqueDraws.push_back({ fk::MESH_PRISONER, makePC(makeTransform(p.pos + glm::vec3(0, std::sin(game.totalTime * 2.2f) * 0.04f, 0)), {0.72f,0.68f,0.60f,1}, {0.10f,0.08f,0.05f,fk::TEX_FABRIC}, 0.9f, 0.0f, 1.0f, fk::MAT_FLAG_VELVET) });
+    }
+
+    // 8. Pickups
+    for (const auto& pk : game.world.pickups) {
+        if (pk.collected || !inRangePt(pk.pos.x, pk.pos.z, 2.0f)) continue;
         float hoverY = (fk::itemToKeyColor(pk.item) != fk::KeyColor::None) ? 0.56f : 0.28f;
         glm::mat4 pm = makeTransform(pk.pos + glm::vec3(0, hoverY + 0.10f * std::sin(game.totalTime * 3.0f + pk.pos.x), 0), game.totalTime * 1.8f, {1.22f,1.22f,1.22f});
         if (fk::isOrganItem(pk.item)) {
@@ -1357,7 +1561,9 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         else if (pk.item == fk::ItemType::Fuse) opaqueDraws.push_back({ fk::MESH_FUSE, makePC(pm, {0.96f,0.84f,0.34f,1}, {0.85f,0.58f,1.55f,fk::TEX_BRASS}, 0.22f, 0.92f) });
     }
 
+    // 9. Enemies (Distance Culled)
     for (const auto& e : game.enemies) {
+        if (!inRangePt(e.pos.x, e.pos.z, 2.0f)) continue;
         float bob = (e.type == fk::EnemyType::Ghost) ? 0.0f : std::abs(std::sin(e.animPhase)) * 0.08f;
         float recoil = glm::clamp(e.hitReactTimer / 0.90f, 0.0f, 1.0f);
         float cower = (e.stunTimer > 0.0f) ? std::max(0.45f * std::min(1.0f, e.stunTimer), recoil) : 0.0f;
@@ -1401,7 +1607,7 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         }
     }
 
-    // Procedural Bride Rig
+    // 10. Procedural Bride Rig
     {
         const float PI = glm::pi<float>();
         float p = (game.playerAnimDuration > 0.01f && game.playerAnimTimer > 0.0f) ? glm::clamp(1.0f - (game.playerAnimTimer / game.playerAnimDuration), 0.0f, 1.0f) : 0.0f;
@@ -1416,11 +1622,11 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         float tgtBodyRoll = std::cos(game.playerWalkPhase) * 0.042f * ww + game.turnRate * 0.055f;
         float tgtHeadYaw = -tgtBodyTwist * 0.55f + game.turnRate * 0.18f;
         float tgtHeadPitch = std::sin(game.breathPhase - 0.6f) * (0.025f + 0.030f * bpmNorm) * idleMask + std::sin(game.totalTime * 29.0f) * 0.016f * (bpmNorm * bpmNorm);
-        float breeze = r.outdoor ? (0.032f * std::sin(game.totalTime * 3.1f + game.playerPos.x * 0.7f)) : (0.009f * std::sin(game.totalTime * 1.9f));
+        float breeze = game.currentOutdoor ? (0.032f * std::sin(game.totalTime * 3.1f + game.playerPos.x * 0.7f)) : (0.009f * std::sin(game.totalTime * 1.9f));
         float tgtDressLag = game.moveLean * 1.15f + ww * 0.085f + breeze;
         float tgtHairLag = -game.moveLean * 0.65f - ww * 0.055f + breeze * 1.4f;
 
-        float tgtDressSY = 1.0f, tgtPitch = 1.00f, tgtRoll = -0.14f, blendRate = 18.0f;
+        float tgtDressSY = 1.0f, tgtPitch = 1.00f, tgtRoll = -0.14f, blendRate2 = 18.0f;
         glm::vec3 tgtHandPos(0.28f, 0.84f, 0.24f);
 
         if (!game.playerGrounded) {
@@ -1436,16 +1642,16 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         }
 
         if (game.playerAnim == fk::PlayerAnim::Bash) {
-            if (p < 0.28f) { float u = smooth01(p / 0.28f); tgtBodyPitch = glm::mix(0.08f, -0.22f, u); tgtBodyTwist = glm::mix(0.0f, -0.42f, u); tgtHandPos = glm::mix(glm::vec3(0.30f, 0.98f, 0.26f), glm::vec3(0.32f, 1.38f, 0.06f), u); tgtPitch = glm::mix(0.20f, -1.25f, u); blendRate = 26.0f; }
-            else if (p < 0.48f) { float u = (p - 0.28f) / 0.20f; u = u * u; tgtBodyPitch = glm::mix(-0.22f, 0.34f, u); tgtBodyTwist = glm::mix(-0.42f, 0.44f, u); tgtHandPos = glm::mix(glm::vec3(0.32f, 1.38f, 0.06f), glm::vec3(0.20f, 0.84f, 0.56f), u); tgtPitch = glm::mix(-1.25f, 1.78f, u); blendRate = 52.0f; }
-            else if (p < 0.64f) { float u = smooth01((p - 0.48f) / 0.16f); tgtBodyPitch = glm::mix(0.34f, 0.26f, u); tgtBodyTwist = glm::mix(0.44f, 0.30f, u); tgtHandPos = glm::mix(glm::vec3(0.20f, 0.84f, 0.56f), glm::vec3(0.18f, 0.78f, 0.48f), u); tgtPitch = glm::mix(1.78f, 1.55f, u); blendRate = 22.0f; }
-            else { float u = smooth01((p - 0.64f) / 0.36f); tgtBodyPitch = glm::mix(0.26f, 0.08f, u); tgtBodyTwist = glm::mix(0.30f, 0.0f, u); tgtHandPos = glm::mix(glm::vec3(0.18f, 0.78f, 0.48f), glm::vec3(0.28f, 0.88f, 0.26f), u); tgtPitch = glm::mix(1.55f, 0.85f, u); blendRate = 14.0f; }
+            if (p < 0.28f) { float u = smooth01(p / 0.28f); tgtBodyPitch = glm::mix(0.08f, -0.22f, u); tgtBodyTwist = glm::mix(0.0f, -0.42f, u); tgtHandPos = glm::mix(glm::vec3(0.30f, 0.98f, 0.26f), glm::vec3(0.32f, 1.38f, 0.06f), u); tgtPitch = glm::mix(0.20f, -1.25f, u); blendRate2 = 26.0f; }
+            else if (p < 0.48f) { float u = (p - 0.28f) / 0.20f; u = u * u; tgtBodyPitch = glm::mix(-0.22f, 0.34f, u); tgtBodyTwist = glm::mix(-0.42f, 0.44f, u); tgtHandPos = glm::mix(glm::vec3(0.32f, 1.38f, 0.06f), glm::vec3(0.20f, 0.84f, 0.56f), u); tgtPitch = glm::mix(-1.25f, 1.78f, u); blendRate2 = 52.0f; }
+            else if (p < 0.64f) { float u = smooth01((p - 0.48f) / 0.16f); tgtBodyPitch = glm::mix(0.34f, 0.26f, u); tgtBodyTwist = glm::mix(0.44f, 0.30f, u); tgtHandPos = glm::mix(glm::vec3(0.20f, 0.84f, 0.56f), glm::vec3(0.18f, 0.78f, 0.48f), u); tgtPitch = glm::mix(1.78f, 1.55f, u); blendRate2 = 22.0f; }
+            else { float u = smooth01((p - 0.64f) / 0.36f); tgtBodyPitch = glm::mix(0.26f, 0.08f, u); tgtBodyTwist = glm::mix(0.30f, 0.0f, u); tgtHandPos = glm::mix(glm::vec3(0.18f, 0.78f, 0.48f), glm::vec3(0.28f, 0.88f, 0.26f), u); tgtPitch = glm::mix(1.55f, 0.85f, u); blendRate2 = 14.0f; }
             tgtHairLag += std::sin(p * PI * 2.0f) * 0.09f; tgtHeadPitch += tgtBodyPitch * 0.25f;
         } else if (game.playerAnim == fk::PlayerAnim::Swing) {
-            if (p < 0.28f) { float u = smooth01(p / 0.28f); tgtBodyPitch = glm::mix(0.0f, -0.10f, u); tgtBodyTwist = glm::mix(0.0f, 0.18f, u); tgtHandPos = glm::mix(glm::vec3(0.28f, 0.84f, 0.24f), glm::vec3(0.28f, 1.14f, 0.16f), u); tgtPitch = glm::mix(1.00f, -0.35f, u); blendRate = 24.0f; }
-            else if (p < 0.48f) { float u = (p - 0.28f) / 0.20f; u = u * u; tgtBodyPitch = glm::mix(-0.10f, 0.34f, u); tgtBodyTwist = glm::mix(0.18f, 0.0f, u); tgtHandPos = glm::mix(glm::vec3(0.28f, 1.14f, 0.16f), glm::vec3(0.22f, 0.64f, 0.46f), u); tgtPitch = glm::mix(-0.35f, 1.62f, u); blendRate = 48.0f; }
-            else if (p < 0.72f) { float u = smooth01((p - 0.48f) / 0.24f); tgtBodyPitch = glm::mix(0.34f, 0.10f, u); tgtBodyTwist = glm::mix(0.0f, -0.38f, u); tgtHandPos = glm::mix(glm::vec3(0.22f, 0.64f, 0.46f), glm::vec3(0.38f, 0.92f, 0.24f), u); tgtPitch = glm::mix(1.62f, 0.62f, u); tgtRoll = glm::mix(-0.14f, -0.62f, u); blendRate = 20.0f; }
-            else { float u = smooth01((p - 0.72f) / 0.28f); tgtBodyPitch = glm::mix(0.10f, 0.0f, u); tgtBodyTwist = glm::mix(-0.38f, 0.0f, u); tgtHandPos = glm::mix(glm::vec3(0.38f, 0.92f, 0.24f), glm::vec3(0.28f, 0.84f, 0.24f), u); tgtPitch = glm::mix(0.62f, 1.00f, u); tgtRoll = glm::mix(-0.62f, -0.14f, u); blendRate = 14.0f; }
+            if (p < 0.28f) { float u = smooth01(p / 0.28f); tgtBodyPitch = glm::mix(0.0f, -0.10f, u); tgtBodyTwist = glm::mix(0.0f, 0.18f, u); tgtHandPos = glm::mix(glm::vec3(0.28f, 0.84f, 0.24f), glm::vec3(0.28f, 1.14f, 0.16f), u); tgtPitch = glm::mix(1.00f, -0.35f, u); blendRate2 = 24.0f; }
+            else if (p < 0.48f) { float u = (p - 0.28f) / 0.20f; u = u * u; tgtBodyPitch = glm::mix(-0.10f, 0.34f, u); tgtBodyTwist = glm::mix(0.18f, 0.0f, u); tgtHandPos = glm::mix(glm::vec3(0.28f, 1.14f, 0.16f), glm::vec3(0.22f, 0.64f, 0.46f), u); tgtPitch = glm::mix(-0.35f, 1.62f, u); blendRate2 = 48.0f; }
+            else if (p < 0.72f) { float u = smooth01((p - 0.48f) / 0.24f); tgtBodyPitch = glm::mix(0.34f, 0.10f, u); tgtBodyTwist = glm::mix(0.0f, -0.38f, u); tgtHandPos = glm::mix(glm::vec3(0.22f, 0.64f, 0.46f), glm::vec3(0.38f, 0.92f, 0.24f), u); tgtPitch = glm::mix(1.62f, 0.62f, u); tgtRoll = glm::mix(-0.14f, -0.62f, u); blendRate2 = 20.0f; }
+            else { float u = smooth01((p - 0.72f) / 0.28f); tgtBodyPitch = glm::mix(0.10f, 0.0f, u); tgtBodyTwist = glm::mix(-0.38f, 0.0f, u); tgtHandPos = glm::mix(glm::vec3(0.38f, 0.92f, 0.24f), glm::vec3(0.28f, 0.84f, 0.24f), u); tgtPitch = glm::mix(0.62f, 1.00f, u); tgtRoll = glm::mix(-0.62f, -0.14f, u); blendRate2 = 14.0f; }
         } else if (game.playerAnim == fk::PlayerAnim::Pickup) {
             float b = std::sin(p * PI); tgtBodyY -= 0.18f * b; tgtBodyPitch += 0.72f * b; tgtDressSY = 1.0f - 0.16f * b; tgtHandPos += glm::vec3(0, -0.34f * b, 0.34f * b); tgtPitch = 1.15f;
         } else if (game.playerAnim == fk::PlayerAnim::Unlock) {
@@ -1458,7 +1664,7 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         }
 
         float dtSafe = std::max(dt, 0.001f);
-        float blend = glm::clamp(1.0f - std::exp(-blendRate * dtSafe), 0.08f, 0.85f);
+        float blend = glm::clamp(1.0f - std::exp(-blendRate2 * dtSafe), 0.08f, 0.85f);
         float softBlend = glm::clamp(1.0f - std::exp(-12.0f * dtSafe), 0.06f, 0.65f);
         rigHandPos = glm::mix(rigHandPos, tgtHandPos, blend); rigItemPitch = glm::mix(rigItemPitch, tgtPitch, blend); rigItemRoll = glm::mix(rigItemRoll, tgtRoll, blend);
         rigBodyPitch = glm::mix(rigBodyPitch, tgtBodyPitch, blend); rigBodyTwist = glm::mix(rigBodyTwist, tgtBodyTwist, blend); rigBodyRoll = glm::mix(rigBodyRoll, tgtBodyRoll, softBlend);
@@ -1474,7 +1680,7 @@ void FrankensteinApp::buildSceneDraws(float dt) {
         glm::mat4 hairM  = glm::translate(glm::rotate(glm::rotate(glm::translate(headM, {0.0f, 1.56f, 0.0f}), rigHairLag, {1,0,0}), -rigBodyRoll * 0.7f, {0,0,1}), {0.0f, -1.56f, 0.0f});
 
         glm::vec3 invTint = (game.invulnTimer > 0.0f && (static_cast<int>(game.totalTime * 16.0f) & 1)) ? glm::vec3(1,0.42f,0.42f) : glm::vec3(1);
-        float dressSway = r.outdoor ? 0.036f : 0.015f, hairSway = r.outdoor ? 0.018f : 0.008f;
+        float dressSway = game.currentOutdoor ? 0.036f : 0.015f, hairSway = game.currentOutdoor ? 0.018f : 0.008f;
         fk::ObjectPushConstants dressPC  = makePC(dressM, glm::vec4(glm::vec3(0.88f,0.86f,0.92f)*invTint,1), {0.03f,0.03f,0.06f,fk::TEX_FABRIC}, 0.82f, 0, 1, fk::MAT_FLAG_VELVET, 0, 0.65f, dressSway);
         fk::ObjectPushConstants hairPC   = makePC(hairM,  glm::vec4(glm::vec3(0.07f,0.06f,0.09f)*invTint,1), {0,0,0,fk::TEX_FABRIC}, 0.50f, 0.16f, 1, 0, 0, 0.55f, hairSway);
         fk::ObjectPushConstants streakPC = makePC(hairM,  {1,0.99f,0.96f,1}, {0.24f,0.28f,0.40f,fk::TEX_FABRIC}, 0.40f, 0, 1, 0, 0, 0.80f, hairSway);
@@ -1517,7 +1723,6 @@ void FrankensteinApp::recordCommandBuffer(VkCommandBuffer cmd, uint32_t frameIdx
     VK_CHECK_RESULT(vkResetCommandBuffer(cmd, 0));
     VkCommandBufferBeginInfo bi = vks::initializers::commandBufferBeginInfo();
     VK_CHECK_RESULT(vkBeginCommandBuffer(cmd, &bi));
-    const fk::RoomData& r = logic.activeRoom(game);
     VkDeviceSize zero = 0;
 
     auto drawMeshList = [&](const std::vector<fk::DrawCallItem>& list, VkPipelineLayout layout, bool shadowOnly, bool reflOnly, bool clipY0) {
@@ -1564,8 +1769,10 @@ void FrankensteinApp::recordCommandBuffer(VkCommandBuffer cmd, uint32_t frameIdx
 
     // PASS 2: Amortized Cubemap Point Shadow (ULTRA)
     if (quality == fk::QualityLevel::Ultra) {
-        if (game.currentRoom != lastPointShadowRoom || game.hasLamp != lastPointShadowHasLamp) {
-            pointShadowStaticReady = false; pointShadowFaceCursor = 0; lastPointShadowRoom = game.currentRoom; lastPointShadowHasLamp = game.hasLamp;
+        glm::vec3 psPos = glm::vec3(currentUBO.pointShadowPosRad);
+        if (glm::distance(psPos, lastPointShadowPos) > 1.5f || game.hasLamp != lastPointShadowHasLamp) {
+            pointShadowStaticReady = false; pointShadowFaceCursor = 0;
+            lastPointShadowPos = psPos; lastPointShadowHasLamp = game.hasLamp;
         }
         VkClearValue sc{}; sc.depthStencil = { 1.0f, 0 };
         VkViewport vp = vks::initializers::viewport(float(fk::POINT_SHADOW_SIZE), float(fk::POINT_SHADOW_SIZE), 0, 1);
@@ -1589,7 +1796,7 @@ void FrankensteinApp::recordCommandBuffer(VkCommandBuffer cmd, uint32_t frameIdx
         pointShadowStaticReady = true;
     }
 
-    // PASS 3, 4 & 5: Prepass, SSAO & Conditional Planar Reflection (ULTRA & BALANCED)
+    // PASS 3, 4 & 5: Prepass, SSAO & Conditional Planar Reflection
     if (quality < fk::QualityLevel::Fast) {
         std::array<VkClearValue, 2> cl{}; cl[0].color = { {0,0,1,1} }; cl[1].depthStencil = { 1, 0 };
         VkRenderPassBeginInfo rpbi = vks::initializers::renderPassBeginInfo();
@@ -1613,13 +1820,13 @@ void FrankensteinApp::recordCommandBuffer(VkCommandBuffer cmd, uint32_t frameIdx
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssaoBlurPipeline); vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssaoBlurPipeLayout, 0, 1, &ssaoBlurBDescSet, 0, nullptr);
         fk::BlurPushConstants vB{{0,1.0f/float(ssaoHeight)},1,0}; vkCmdPushConstants(cmd, ssaoBlurPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(vB), &vB); vkCmdDraw(cmd,3,1,0,0); vkCmdEndRenderPass(cmd);
 
-        if (roomHasPuddle) {
+        if (hasWaterVisible) {
             std::array<VkClearValue, 2> rc2{}; rc2[0].color = { {0.008f,0.01f,0.022f,1} }; rc2[1].depthStencil = { 1, 0 };
             rpbi.renderPass = reflectRenderPass; rpbi.framebuffer = reflectFB; rpbi.renderArea = { {0,0}, {reflectWidth, reflectHeight} }; rpbi.pClearValues = rc2.data();
             vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
             VkViewport rvp = vks::initializers::viewport(float(reflectWidth), float(reflectHeight), 0, 1); VkRect2D rsc = vks::initializers::rect2D(reflectWidth, reflectHeight, 0, 0);
             vkCmdSetViewport(cmd, 0, 1, &rvp); vkCmdSetScissor(cmd, 0, 1, &rsc);
-            fk::SkyPushConstants rSky{ glm::vec4(game.totalTime, game.lightningFlash, r.outdoor ? 1.0f : 0.0f, game.phase == fk::GamePhase::Victory ? 1.0f : 0.0f), glm::vec4(1, 1, float(reflectWidth)/float(reflectHeight), r.outdoor ? 1.0f : 0.0f) };
+            fk::SkyPushConstants rSky{ glm::vec4(game.totalTime, game.lightningFlash, game.currentOutdoor ? 1.0f : 0.0f, game.phase == fk::GamePhase::Victory ? 1.0f : 0.0f), glm::vec4(1, 1, float(reflectWidth)/float(reflectHeight), game.currentOutdoor ? 1.0f : 0.0f) };
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, reflectSkyPipeline); vkCmdPushConstants(cmd, skyPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(rSky), &rSky); vkCmdDraw(cmd,3,1,0,0);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pbrPipeLayout, 0, 1, &reflectDescSets[frameIdx], 0, nullptr);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, reflectOpaquePipeline);
@@ -1640,7 +1847,7 @@ void FrankensteinApp::recordCommandBuffer(VkCommandBuffer cmd, uint32_t frameIdx
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         VkViewport vp = vks::initializers::viewport(float(hdrColorRT.width), float(hdrColorRT.height), 0, 1); VkRect2D rc = vks::initializers::rect2D(hdrColorRT.width, hdrColorRT.height, 0, 0);
         vkCmdSetViewport(cmd, 0, 1, &vp); vkCmdSetScissor(cmd, 0, 1, &rc);
-        fk::SkyPushConstants skyPC{ glm::vec4(game.totalTime, game.lightningFlash, r.outdoor ? 1.0f : 0.0f, game.phase == fk::GamePhase::Victory ? 1.0f : 0.0f), glm::vec4(1, 0, float(hdrColorRT.width)/float(hdrColorRT.height), r.outdoor ? 1.0f : 0.0f) };
+        fk::SkyPushConstants skyPC{ glm::vec4(game.totalTime, game.lightningFlash, game.currentOutdoor ? 1.0f : 0.0f, game.phase == fk::GamePhase::Victory ? 1.0f : 0.0f), glm::vec4(1, 0, float(hdrColorRT.width)/float(hdrColorRT.height), game.currentOutdoor ? 1.0f : 0.0f) };
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline); vkCmdPushConstants(cmd, skyPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(skyPC), &skyPC); vkCmdDraw(cmd,3,1,0,0);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pbrPipeLayout, 0, 1, &sceneDescSets[frameIdx], 0, nullptr);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pbrOpaquePipeline);
@@ -1703,17 +1910,17 @@ void FrankensteinApp::updateGameHUD() {
     io.MouseDown[0] = mouseState.buttons.left; io.MouseDown[1] = mouseState.buttons.right; io.MouseDown[2] = mouseState.buttons.middle;
     ImGui::NewFrame();
 
-    const fk::RoomData& r = logic.activeRoom(game);
     const float W = float(width), H = float(height);
     const ImGuiWindowFlags noDecor = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoCollapse;
 
-    if (game.phase == fk::GamePhase::Playing && game.roomTransitionFade < 0.35f) {
+    if (game.phase == fk::GamePhase::Playing) {
         ImGui::SetNextWindowPos({0,0}, ImGuiCond_Always); ImGui::SetNextWindowSize({W,H}, ImGuiCond_Always);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, {0,0,0,0}); ImGui::PushStyleColor(ImGuiCol_Border, {0,0,0,0});
         ImGui::Begin("##WorldMarkers", nullptr, noDecor | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
         ImDrawList* wdl = ImGui::GetWindowDrawList();
 
-        for (const auto& pr : r.props) {
+        for (const auto& pr : game.world.props) {
+            if (glm::distance(glm::vec2(pr.pos.x, pr.pos.z), glm::vec2(game.playerPos.x, game.playerPos.z)) > 24.0f) continue;
             if (pr.type == fk::PropType::GraveMound && pr.isMarkedGrave && !pr.dug) {
                 ImVec2 sp; float bob = std::sin(game.totalTime * 5.0f) * 5.0f;
                 if (!worldToScreen(pr.pos + glm::vec3(0, 0.95f, 0), currentUBO.viewProj, W, H, sp)) continue;
@@ -1732,7 +1939,7 @@ void FrankensteinApp::updateGameHUD() {
                     wdl->AddText({sp.x-ts.x*0.5f+1,sp.y+bob-29}, IM_COL32(0,0,0,210), "DIG"); wdl->AddText({sp.x-ts.x*0.5f,sp.y+bob-30}, IM_COL32(255,224,108,235), "DIG");
                 }
             }
-            if (r.hasFrankieSlab && pr.type == fk::PropType::TeslaCoil && pr.dialIndex >= 0) {
+            if (pr.type == fk::PropType::TeslaCoil && pr.dialIndex >= 0) {
                 ImVec2 sp;
                 if (worldToScreen(pr.pos + glm::vec3(0, 3.35f, 0), currentUBO.viewProj, W, H, sp)) {
                     auto tgt = fk::GameLogic::puzzleTarget();
@@ -1745,9 +1952,9 @@ void FrankensteinApp::updateGameHUD() {
                 }
             }
         }
-        if (r.hasFrankieSlab) {
+        if (glm::distance(glm::vec2(game.playerPos.x, game.playerPos.z), glm::vec2(game.world.slabPos.x, game.world.slabPos.z)) < 18.0f) {
             ImVec2 cp;
-            if (worldToScreen(r.switchPos + glm::vec3(0, 2.25f, 0), currentUBO.viewProj, W, H, cp)) {
+            if (worldToScreen(game.world.switchPos + glm::vec3(0, 2.25f, 0), currentUBO.viewProj, W, H, cp)) {
                 const char* cTxt = !game.fusePlaced ? "INSERT FUSE [E]" : (!game.puzzleSolved ? "TARGET: II - III - I" : "PULL LEVER [E]!");
                 ImVec2 ts = ImGui::CalcTextSize(cTxt);
                 wdl->AddRectFilled({cp.x-ts.x*0.5f-6, cp.y-6}, {cp.x+ts.x*0.5f+6, cp.y+ts.y+6}, IM_COL32(16,12,24,230), 4.0f);
@@ -1755,7 +1962,7 @@ void FrankensteinApp::updateGameHUD() {
             }
             if (!game.organsPlaced) {
                 ImVec2 op;
-                if (worldToScreen(r.slabPos + glm::vec3(0, 2.1f, 0), currentUBO.viewProj, W, H, op)) {
+                if (worldToScreen(game.world.slabPos + glm::vec3(0, 2.1f, 0), currentUBO.viewProj, W, H, op)) {
                     const char* oTxt = "[E] INSTALL 5 ORGANS";
                     ImVec2 ts = ImGui::CalcTextSize(oTxt);
                     wdl->AddRectFilled({op.x-ts.x*0.5f-6, op.y-6}, {op.x+ts.x*0.5f+6, op.y+ts.y+6}, IM_COL32(16,12,24,220), 4.0f);
@@ -1774,6 +1981,7 @@ void FrankensteinApp::updateGameHUD() {
             }
         }
         for (const auto& e : game.enemies) {
+            if (glm::distance(glm::vec2(e.pos.x, e.pos.z), glm::vec2(game.playerPos.x, game.playerPos.z)) > 20.0f) continue;
             ImVec2 hp;
             if (!worldToScreen(e.pos + glm::vec3(0, 2.05f, 0), currentUBO.viewProj, W, H, hp)) continue;
             if (e.stunTimer > 0.0f) for (int k = 0; k < 3; ++k) {
@@ -1799,16 +2007,16 @@ void FrankensteinApp::updateGameHUD() {
     }
 
     if (game.phase == fk::GamePhase::Title) {
-        ImGui::SetNextWindowPos({W*0.5f, H*0.42f}, ImGuiCond_Always, {0.5f,0.5f}); ImGui::SetNextWindowSize({580,0});
+        ImGui::SetNextWindowPos({W*0.5f, H*0.42f}, ImGuiCond_Always, {0.5f,0.5f}); ImGui::SetNextWindowSize({600,0});
         ImGui::Begin("##Title", nullptr, noDecor | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
         ImGui::SetWindowFontScale(1.75f); const char* t1 = "BRIDE OF FRANKENSTEIN";
-        ImGui::SetCursorPosX((580.0f - ImGui::CalcTextSize(t1).x) * 0.5f); ImGui::TextColored({0.95f,0.88f,0.68f,1}, "%s", t1); ImGui::SetWindowFontScale(1.0f);
-        ImGui::Spacing(); const char* sub = "Castle Frankenstein | 1987 Isometric Reimagining";
-        ImGui::SetCursorPosX((580.0f - ImGui::CalcTextSize(sub).x) * 0.5f); ImGui::TextColored({0.75f,0.78f,0.92f,0.95f}, "%s", sub);
+        ImGui::SetCursorPosX((600.0f - ImGui::CalcTextSize(t1).x) * 0.5f); ImGui::TextColored({0.95f,0.88f,0.68f,1}, "%s", t1); ImGui::SetWindowFontScale(1.0f);
+        ImGui::Spacing(); const char* sub = "Castle Frankenstein | Seamless Open World (Diablo Edition)";
+        ImGui::SetCursorPosX((600.0f - ImGui::CalcTextSize(sub).x) * 0.5f); ImGui::TextColored({0.75f,0.78f,0.92f,0.95f}, "%s", sub);
         ImGui::Separator(); ImGui::Spacing();
-        ImGui::TextWrapped("Explore 36 rooms, narrow chasm tunnels, crumbling pillars & a round spiral tower. Gather 5 Organs + Fuse, solve the II-III-I coil puzzle, and watch Frankie awaken!");
-        ImGui::Spacing(); ImGui::TextColored({0.86f,0.88f,0.98f,0.95f}, "WASD: Move | E: Action | SPACE: Jump | F1: GFX | F2: Stage Warp");
-        ImGui::Spacing(); ImGui::SetCursorPosX((580.0f - 220.0f) * 0.5f);
+        ImGui::TextWrapped("Roam one seamless gothic castle: Forecastle, Wielka Sala, Krypta Rodzinna, Cmentarz, Wieza Piorunow & Laboratorium Glowne. Gather 5 Organs + Fuse, tune Coils to II-III-I, and awaken Frankie!");
+        ImGui::Spacing(); ImGui::TextColored({0.86f,0.88f,0.98f,0.95f}, "WASD / Click: Move | E: Action | SPACE: Jump | M: Map | F1: GFX | F2: Warp");
+        ImGui::Spacing(); ImGui::SetCursorPosX((600.0f - 220.0f) * 0.5f);
         if (ImGui::Button("PLAY  [ENTER / SPACE]", {220, 40})) pendingInput.startPressed = true;
         ImGui::End();
     } else if (!(game.phase == fk::GamePhase::Victory && game.victoryTimer < 7.0f)) {
@@ -1818,7 +2026,7 @@ void FrankensteinApp::updateGameHUD() {
         ImVec4 ecgCol = bpmNorm < 0.4f ? ImVec4(0.28f,0.96f,0.62f,1) : (bpmNorm < 0.72f ? ImVec4(1,0.76f,0.22f,1) : ImVec4(1,0.22f,0.28f,1));
         ImGui::TextColored(ecgCol, "PULSE: %.0f BPM", game.bpm);
         if (game.inSanctuary) { ImGui::SameLine(); ImGui::TextColored({0.45f,0.96f,1,1}, " [CALM]"); }
-        else if (r.dark && !game.hasLamp) { ImGui::SameLine(); ImGui::TextColored({1,0.45f,0.28f,1}, " [DARK]"); }
+        else if (game.currentDark && !game.hasLamp) { ImGui::SameLine(); ImGui::TextColored({1,0.45f,0.28f,1}, " [DARK]"); }
         ImVec2 p0 = ImGui::GetCursorScreenPos(); float gw = 222.0f, gh = 42.0f; ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(p0, {p0.x+gw, p0.y+gh}, IM_COL32(6,10,14,235), 4.0f);
         dl->AddLine({p0.x,p0.y+gh*0.62f}, {p0.x+gw,p0.y+gh*0.62f}, IM_COL32(48,72,68,120));
@@ -1845,30 +2053,40 @@ void FrankensteinApp::updateGameHUD() {
         ImGui::PopStyleColor();
         ImGui::End();
 
-        ImGui::SetNextWindowPos({W-14,14}, ImGuiCond_Always, {1,0}); ImGui::SetNextWindowSize({158,156});
+        // Continuous Live Minimap (top-right)
+        ImGui::SetNextWindowPos({W-14,14}, ImGuiCond_Always, {1,0}); ImGui::SetNextWindowSize({176,174});
         ImGui::Begin("##Map", nullptr, noDecor | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-        ImGui::TextColored({0.92f,0.84f,0.62f,1}, "CASTLE MAP");
+        ImGui::TextColored({0.92f,0.84f,0.62f,1}, "CASTLE MAP [M]");
         ImVec2 mp = ImGui::GetCursorScreenPos(); ImDrawList* mdl = ImGui::GetWindowDrawList();
-        const float cell = 19.0f, gap = 3.5f;
-        for (int gy = 0; gy < fk::GRID_H; ++gy) for (int gx = 0; gx < fk::GRID_W; ++gx) {
-            int id = fk::WorldData::roomId(gx, gy); bool vis = game.visited[id]; const auto& rm = game.world.getRoom(id);
-            ImVec2 a(mp.x+gx*(cell+gap), mp.y+gy*(cell+gap)), b(a.x+cell, a.y+cell), cen(a.x+cell*0.5f, a.y+cell*0.5f);
-            ImU32 c = IM_COL32(18,20,28,175);
-            if (vis) c = (rm.zone == fk::ZoneType::Graveyard) ? IM_COL32(42,72,54,240) : (rm.zone == fk::ZoneType::Castle ? IM_COL32(98,74,54,240) : (rm.zone == fk::ZoneType::Crypt ? IM_COL32(36,56,78,240) : (rm.zone == fk::ZoneType::Sanctuary ? IM_COL32(38,148,172,248) : IM_COL32(118,64,172,248))));
-            else if (rm.hasFrankieSlab) c = IM_COL32(112,46,152,130 + static_cast<int>(80 * std::sin(game.totalTime * 4.0f)));
-            mdl->AddRectFilled(a, b, c, (rm.shape == fk::RoomShape::CircularTower) ? 9.5f : 2.5f);
-            if (vis) {
-                if (gx+1 < fk::GRID_W && rm.doors[static_cast<int>(fk::Direction::East)].state != fk::DoorState::Solid) mdl->AddLine({b.x-1,cen.y}, {b.x+gap+1,cen.y}, rm.doors[static_cast<int>(fk::Direction::East)].state == fk::DoorState::Open ? IM_COL32(215,205,170,230) : IM_COL32(240,120,70,240), 2.5f);
-                if (gy > 0 && rm.doors[static_cast<int>(fk::Direction::North)].state != fk::DoorState::Solid) mdl->AddLine({cen.x,a.y-gap-1}, {cen.x,a.y+1}, rm.doors[static_cast<int>(fk::Direction::North)].state == fk::DoorState::Open ? IM_COL32(215,205,170,230) : IM_COL32(240,120,70,240), 2.5f);
-            }
-            if (id == game.currentRoom) { mdl->AddRect(a, b, IM_COL32(255,224,128,255), 2.5f, 0, 2.2f); mdl->AddCircleFilled(cen, 3.5f, IM_COL32(255,255,255,255)); }
-        }
+        ImVec2 mSz(158.0f, 134.0f);
+        mdl->AddRectFilled(mp, {mp.x + mSz.x, mp.y + mSz.y}, IM_COL32(10, 12, 18, 225), 4.0f);
+        drawWorldMapRegion(mdl, game, {mp.x + mSz.x * 0.5f, mp.y + mSz.y * 0.5f}, mSz, 2.2f, {game.playerPos.x, game.playerPos.z}, false);
+        mdl->AddRect(mp, {mp.x + mSz.x, mp.y + mSz.y}, IM_COL32(180, 152, 92, 200), 4.0f, 0, 1.4f);
         ImGui::End();
+
+        // Full [M] Parchment Automap Overlay (mapabride layout)
+        if (game.showAutomap && game.phase == fk::GamePhase::Playing) {
+            float mw = std::min(W - 80.0f, 920.0f), mh = std::min(H - 120.0f, 620.0f);
+            ImGui::SetNextWindowPos({W*0.5f, H*0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+            ImGui::SetNextWindowSize({mw, mh});
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, {0.06f, 0.055f, 0.075f, 0.94f});
+            ImGui::Begin("##FullMap", nullptr, noDecor | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+            ImGui::TextColored({0.96f, 0.88f, 0.64f, 1.0f}, "PLAN ZAMCZYSKA FRANKENSTEINA  |  [M] Close  |  White Arrow = You, Green Pulse = Lab Slab");
+            ImVec2 fp0 = ImGui::GetCursorScreenPos();
+            ImVec2 fSz(mw - 24.0f, mh - 46.0f);
+            ImDrawList* fdl = ImGui::GetWindowDrawList();
+            fdl->AddRectFilled(fp0, {fp0.x + fSz.x, fp0.y + fSz.y}, IM_COL32(12, 14, 20, 240), 6.0f);
+            float fitScale = std::min(fSz.x / 116.0f, fSz.y / 88.0f);
+            drawWorldMapRegion(fdl, game, {fp0.x + fSz.x * 0.5f, fp0.y + fSz.y * 0.5f}, fSz, fitScale, {2.0f, -5.0f}, true);
+            fdl->AddRect(fp0, {fp0.x + fSz.x, fp0.y + fSz.y}, IM_COL32(210, 178, 108, 220), 6.0f, 0, 2.0f);
+            ImGui::End();
+            ImGui::PopStyleColor();
+        }
 
         ImGui::SetNextWindowPos({14,H-14}, ImGuiCond_Always, {0,1}); ImGui::SetNextWindowSize({332,88});
         ImGui::Begin("##Room", nullptr, noDecor | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-        ImGui::TextColored({0.96f,0.90f,0.72f,1}, "%s", r.name.c_str());
-        ImGui::TextColored({0.72f,0.76f,0.90f,0.95f}, "%s  [F2: Warp]", fk::zoneName(r.zone));
+        ImGui::TextColored({0.96f,0.90f,0.72f,1}, "%s", game.currentZoneName.c_str());
+        ImGui::TextColored({0.72f,0.76f,0.90f,0.95f}, "%s  [F2: Warp]", fk::zoneName(game.currentZoneType));
         ImVec2 tp = ImGui::GetCursorScreenPos(); ImDrawList* tdl = ImGui::GetWindowDrawList();
         const struct { bool has; fk::ItemType it; const char* lbl; } tools[4] = {
             {game.hasSpade,fk::ItemType::Spade,"SPADE"}, {game.hasPickaxe,fk::ItemType::Pickaxe,"PICK"},
@@ -1906,11 +2124,11 @@ void FrankensteinApp::updateGameHUD() {
         }
         ImGui::End();
 
-        if (game.roomBannerTimer > 0.0f && game.transitionState == 0) {
+        if (game.roomBannerTimer > 0.0f) {
             float a = std::min(1.0f, game.roomBannerTimer * 0.85f);
             ImGui::SetNextWindowPos({W*0.5f,108}, ImGuiCond_Always, {0.5f,0});
             ImGui::Begin("##Banner", nullptr, noDecor | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-            ImGui::SetWindowFontScale(1.30f); ImGui::TextColored({0.98f,0.92f,0.72f,a}, "%s", r.name.c_str()); ImGui::SetWindowFontScale(1.0f);
+            ImGui::SetWindowFontScale(1.30f); ImGui::TextColored({0.98f,0.92f,0.72f,a}, "%s", game.currentZoneName.c_str()); ImGui::SetWindowFontScale(1.0f);
             ImGui::End();
         }
         if (!game.actionPrompt.empty()) {
@@ -1933,11 +2151,13 @@ void FrankensteinApp::updateGameHUD() {
         if (ImGui::Button("Restart  [R]", {-1,34})) pendingInput.restartPressed = true;
         ImGui::End();
     } else if (game.phase == fk::GamePhase::Victory && game.victoryTimer >= 7.0f) {
+        int visitedZones = 0;
+        for (const auto& wz : game.world.zones) if (wz.visited) ++visitedZones;
         ImGui::SetNextWindowPos({W*0.5f,H*0.5f}, ImGuiCond_Always, {0.5f,0.5f}); ImGui::SetNextWindowSize({460,0});
         ImGui::Begin("##Victory", nullptr, noDecor | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
         ImGui::SetWindowFontScale(1.6f); ImGui::TextColored({0.48f,1,0.72f,1}, "IT'S ALIVE!  IT'S ALIVE!"); ImGui::SetWindowFontScale(1.0f); ImGui::Separator();
         ImGui::TextWrapped("Lightning courses through the Tesla coils and Frankie rises from the slab! The Bride of Frankenstein has triumphed."); ImGui::Spacing();
-        ImGui::Text("Rooms: %d / %d  |  Prisoners: %d / 3  |  Steps: %d", static_cast<int>(std::count(game.visited.begin(), game.visited.end(), true)), fk::ROOM_COUNT, game.prisonersFreed, game.stepCount);
+        ImGui::Text("Zones: %d / %zu  |  Prisoners: %d / 3", visitedZones, game.world.zones.size(), game.prisonersFreed);
         ImGui::Spacing(); if (ImGui::Button("PLAY AGAIN  [R]", {-1,38})) pendingInput.restartPressed = true;
         ImGui::End();
     } else if (game.phase == fk::GamePhase::GameOver) {
@@ -1954,7 +2174,6 @@ void FrankensteinApp::updateGameHUD() {
 }
 
 void FrankensteinApp::render() {
-
     if (!prepared) return;
     float dt = std::max(frameTimer, 1.0f / 240.0f);
     fpsSmooth = fpsSmooth * 0.9f + (1.0f / dt) * 0.1f;
@@ -1969,18 +2188,18 @@ void FrankensteinApp::render() {
     VK_CHECK_RESULT(vkResetFences(device, 1, &waitFences[currentBuffer]));
 
     buildSceneDraws(dt);
-    updateFrameUBO(currentBuffer);
+    updateFrameUBO(currentBuffer, dt);
     updateGameHUD();
     recordCommandBuffer(drawCmdBuffers[currentBuffer], currentBuffer);
     submitFrame(false);
 
     fk::AudioFrameInput audioIn{
-    game.bpm,
-    game.coilHumLevel,
-    game.ghostThreatLevel,
-    false
-};
-audio.submitFrame(audioIn, game.audioEvents, game.audioEventCount);
-game.audioEventCount = 0;
-game.ghostThreatLevel = 0.0f;
+        game.bpm,
+        game.coilHumLevel,
+        game.ghostThreatLevel,
+        false
+    };
+    audio.submitFrame(audioIn, game.audioEvents, game.audioEventCount);
+    game.audioEventCount = 0;
+    game.ghostThreatLevel = 0.0f;
 }
