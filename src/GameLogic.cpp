@@ -463,7 +463,7 @@ void GameLogic::updateAutoPickup(GameState& s) {
             if (isOrganItem(pk.item)) { pushToast(s, std::string("Organ: ") + itemName(pk.item) + " (" + std::to_string(organCount(s)) + "/5)!"); s.bpm = std::max(BPM_BASE, s.bpm - 12.0f); }
             else pushToast(s, std::string("Picked up ") + itemName(pk.item));
             updateObjective(s); return;
-        }
+        }}
     }
 }
 
