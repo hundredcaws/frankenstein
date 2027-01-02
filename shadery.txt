@@ -1,0 +1,1706 @@
+
+===== ./shaders/glsl/bloom_bright.vert =====
+#version 450
+
+layout(location = 0) out vec2 outUV;
+
+void main() {
+    outUV = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(outUV * 2.0 - 1.0, 0.0, 1.0);
+}
+
+===== ./shaders/glsl/pbr.frag =====
+#version 450
+
+layout(location = 0) in vec3 inWorldPos;
+layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec2 inUV;
+layout(location = 3) in vec4 inTangent;
+layout(location = 4) in vec4 inShadowCoord;
+layout(location = 5) in float inLocalY;
+
+layout(location = 0) out vec4 outColor;
+
+struct GPULight {
+    vec4 posRadius;
+    vec4 colorIntensity;
+};
+
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 invProj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    mat4 reflectViewProj;
+    vec4 camPosTime;
+    vec4 screenParams;
+    vec4 moonDirIntensity;
+    vec4 moonColorFlash;
+    vec4 ambientFogDensity;
+    vec4 fogColorDarkness;
+    vec4 playerPosLamp;
+    vec4 pointShadowPosRad;
+    ivec4 counts; // w: bit0=victory, bits1..2=quality (0=Ultra,1=Balanced,2=Fast), bit3=hasReflect
+    GPULight lights[16];
+} ubo;
+
+layout(set = 0, binding = 1) uniform sampler2DArray albedoArray;
+layout(set = 0, binding = 2) uniform sampler2DArray normalArray;
+layout(set = 0, binding = 3) uniform sampler2DArray ormArray;
+layout(set = 0, binding = 4) uniform sampler2DShadow shadowMap;
+layout(set = 0, binding = 5) uniform samplerCube pointShadowMap;
+layout(set = 0, binding = 6) uniform sampler2D ssaoMap;
+layout(set = 0, binding = 7) uniform sampler2D reflectMap;
+
+layout(push_constant) uniform ObjPC {
+    mat4 model;
+    vec4 baseColor;
+    vec4 emissiveLayer;
+    vec4 matParams;
+    vec4 extra;
+} pc;
+
+const float PI = 3.14159265;
+
+float D_GGX(float NdotH, float rough) {
+    float a = rough * rough;
+    float a2 = a * a;
+    float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-6);
+}
+
+float G_Smith(float NdotV, float NdotL, float rough) {
+    float r = rough + 1.0;
+    float k = (r * r) * 0.125;
+    float gv = NdotV / (NdotV * (1.0 - k) + k);
+    float gl = NdotL / (NdotL * (1.0 - k) + k);
+    return gv * gl;
+}
+
+vec3 F_Schlick(float cosT, vec3 F0) {
+    float x = clamp(1.0 - cosT, 0.0, 1.0);
+    float x2 = x * x;
+    return F0 + (1.0 - F0) * (x2 * x2 * x);
+}
+
+float calcMoonShadow(vec4 sc, float NdotL, int quality) {
+    vec3 proj = sc.xyz / max(sc.w, 1e-5);
+    vec2 uv = proj.xy * 0.5 + 0.5;
+    if (uv.x < 0.002 || uv.x > 0.998 || uv.y < 0.002 || uv.y > 0.998 || proj.z < 0.0 || proj.z > 1.0) {
+        return 1.0;
+    }
+    float bias = max(0.0014 * (1.0 - NdotL), 0.0005);
+    float texelSz = (quality == 0) ? (1.0 / 2048.0) : (1.0 / 1024.0);
+
+    if (quality == 2) {
+        vec2 t = vec2(texelSz * 0.8);
+        return 0.25 * (
+            texture(shadowMap, vec3(uv + vec2(-t.x, -t.y), proj.z - bias)) +
+            texture(shadowMap, vec3(uv + vec2( t.x, -t.y), proj.z - bias)) +
+            texture(shadowMap, vec3(uv + vec2(-t.x,  t.y), proj.z - bias)) +
+            texture(shadowMap, vec3(uv + vec2( t.x,  t.y), proj.z - bias))
+        );
+    }
+
+    int taps = (quality == 0) ? 9 : 6;
+    float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+    float cr = cos(rot), sr = sin(rot);
+    mat2 rm = mat2(cr, -sr, sr, cr);
+    float spread = (quality == 0) ? 1.65 : 1.35;
+
+    float lit = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        if (i >= taps) break;
+        float fi = (float(i) + 0.5) / float(taps);
+        float theta = float(i) * 2.3999632;
+        vec2 off = rm * (vec2(cos(theta), sin(theta)) * sqrt(fi)) * texelSz * spread;
+        lit += texture(shadowMap, vec3(uv + off, proj.z - bias));
+    }
+    return lit / float(taps);
+}
+
+float calcPointShadow(vec3 worldPos, vec3 lightPos, float radius) {
+    if (radius <= 0.1) return 1.0;
+    vec3 dir = worldPos - lightPos;
+    float d = length(dir);
+    if (d >= radius) return 1.0;
+    float cur = d / radius;
+    float bias = 0.009 + 0.009 * cur;
+
+    // 4-tap symmetric tetrahedral filter (half the bandwidth of 8-tap cube corners)
+    const vec3 offsets[4] = vec3[](
+        vec3( 1,  1,  1), vec3(-1, -1,  1),
+        vec3(-1,  1, -1), vec3( 1, -1, -1)
+    );
+    float disk = 0.012 * (0.4 + cur);
+    float lit = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        float closest = texture(pointShadowMap, dir + offsets[i] * disk).r;
+        lit += (cur - bias <= closest) ? 1.0 : 0.0;
+    }
+    return lit * 0.25;
+}
+
+vec2 rainRippleOffset(vec2 p, float t) {
+    vec2 cell = floor(p * 1.8);
+    vec2 f = fract(p * 1.8) - 0.5;
+    float h = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
+    float phase = fract(t * 0.95 + h);
+    float r = length(f);
+    float ring = sin((r - phase * 0.42) * 38.0) * exp(-abs(r - phase * 0.42) * 20.0) * (1.0 - phase);
+    return normalize(f + vec2(1e-4)) * ring;
+}
+
+vec2 applyPOM(vec2 uv, float layer, vec3 viewDirTS, float scale) {
+    if (scale <= 0.0005 || viewDirTS.z < 0.14) return uv;
+    const float minSteps = 4.0;
+    const float maxSteps = 6.0;
+    float steps = mix(maxSteps, minSteps, clamp(viewDirTS.z, 0.0, 1.0));
+    float layerDepth = 1.0 / steps;
+    float curLayerDepth = 0.0;
+    vec2 P = clamp(viewDirTS.xy / max(viewDirTS.z, 0.30), -1.4, 1.4) * scale;
+    vec2 deltaUV = P / steps;
+    vec2 curUV = uv;
+    float curMapDepth = 1.0 - textureLod(ormArray, vec3(curUV, layer), 0.0).a;
+
+    for (int i = 0; i < 6; ++i) {
+        if (float(i) >= steps || curLayerDepth >= curMapDepth) break;
+        curUV -= deltaUV;
+        curMapDepth = 1.0 - textureLod(ormArray, vec3(curUV, layer), 0.0).a;
+        curLayerDepth += layerDepth;
+    }
+
+    vec2 prevUV = curUV + deltaUV;
+    float afterD = curMapDepth - curLayerDepth;
+    float beforeD = (1.0 - textureLod(ormArray, vec3(prevUV, layer), 0.0).a) - curLayerDepth + layerDepth;
+    float w = clamp(afterD / max(afterD - beforeD, 1e-4), 0.0, 1.0);
+    return mix(curUV, prevUV, w);
+}
+
+vec3 sampleNightIBL(vec3 R, float rough, float outdoor) {
+    float h = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 skyCol = outdoor > 0.5
+        ? mix(vec3(0.012, 0.018, 0.042), vec3(0.055, 0.082, 0.185), smoothstep(0.35, 0.92, h))
+        : mix(vec3(0.008, 0.008, 0.015), vec3(0.036, 0.030, 0.052), smoothstep(0.25, 0.95, h));
+    float moonSpec = pow(max(dot(R, normalize(ubo.moonDirIntensity.xyz)), 0.0), mix(64.0, 6.0, rough));
+    skyCol += ubo.moonColorFlash.rgb * moonSpec * (outdoor > 0.5 ? 1.15 : 0.25) * (1.0 - rough * 0.72);
+    skyCol += vec3(0.22, 0.30, 0.62) * ubo.moonColorFlash.w * 0.55;
+    return skyCol;
+}
+
+void main() {
+    int flags = int(pc.matParams.w + 0.5);
+    int quality = (ubo.counts.w >> 1) & 3; // 0=Ultra, 1=Balanced, 2=Fast
+    bool hasReflect = (ubo.counts.w & 8) != 0;
+    float time = ubo.camPosTime.w;
+    bool isReflectPass = (flags & 256) != 0;
+
+    if (isReflectPass && inWorldPos.y < -0.02) {
+        discard;
+    }
+
+    vec3 V = normalize(ubo.camPosTime.xyz - inWorldPos);
+    vec3 geoN = normalize(inNormal);
+    if (dot(geoN, V) < 0.0) geoN = -geoN;
+
+    // Wet courtyard puddle
+    if ((flags & 4) != 0) {
+        vec2 rip = (ubo.counts.y == 1 && quality < 2) ? rainRippleOffset(inWorldPos.xz, time) : vec2(0.0);
+        vec3 pN = normalize(vec3(rip.x * 0.10, 1.0, rip.y * 0.10));
+        float fresnel = 0.20 + 0.80 * pow(clamp(1.0 - max(dot(pN, V), 0.0), 0.0, 1.0), 3.0);
+
+        vec3 reflCol;
+        if (quality < 2 && hasReflect) {
+            vec4 rClip = ubo.reflectViewProj * vec4(inWorldPos, 1.0);
+            vec2 rUV = clamp(rClip.xy / max(abs(rClip.w), 1e-4) * 0.5 + 0.5 + rip * 0.010, 0.003, 0.997);
+            reflCol = texture(reflectMap, rUV).rgb;
+        } else {
+            reflCol = sampleNightIBL(reflect(-V, pN), 0.12, float(ubo.counts.y)) * 1.4;
+        }
+
+        vec2 pOff = (inUV - vec2(0.5)) * 2.0;
+        float edge = 1.0 - smoothstep(0.50, 0.98, length(pOff));
+
+        vec3 specAdd = vec3(0.0);
+        for (int i = 0; i < ubo.counts.x; ++i) {
+            vec3 Lvec = ubo.lights[i].posRadius.xyz - inWorldPos;
+            float d = length(Lvec);
+            float rad = ubo.lights[i].posRadius.w;
+            if (d < rad) {
+                vec3 L = Lvec / max(d, 1e-4);
+                vec3 H = normalize(L + V);
+                float att = clamp(1.0 - d / rad, 0.0, 1.0);
+                specAdd += ubo.lights[i].colorIntensity.rgb * ubo.lights[i].colorIntensity.w *
+                           pow(max(dot(pN, H), 0.0), 96.0) * att * att * 0.55;
+            }
+        }
+        vec3 col = mix(vec3(0.010, 0.014, 0.024), reflCol * 0.92, fresnel) + specAdd;
+        outColor = vec4(col, edge * pc.baseColor.a);
+        return;
+    }
+
+    if ((flags & 16) != 0) {
+        outColor = vec4(pc.baseColor.rgb + pc.emissiveLayer.rgb, pc.baseColor.a);
+        return;
+    }
+
+    vec3 T = normalize(inTangent.xyz - geoN * dot(geoN, inTangent.xyz));
+    vec3 B = cross(geoN, T) * inTangent.w;
+    mat3 TBN = mat3(T, B, geoN);
+
+    float layer = pc.emissiveLayer.w;
+    vec3 viewDirTS = normalize(vec3(dot(V, T), dot(V, B), dot(V, geoN)));
+    vec2 uv = inUV;
+    float pomScale = (quality == 0) ? (((flags & 32) != 0) ? 0.018 : (layer > 11.5 && layer < 12.5 ? 0.015 : 0.0)) : 0.0;
+    if (!isReflectPass && pomScale > 0.0) {
+        uv = applyPOM(uv, layer, viewDirTS, pomScale);
+    }
+
+    vec4 albS = texture(albedoArray, vec3(uv, layer));
+    vec3 nMap = texture(normalArray, vec3(uv, layer)).xyz * 2.0 - 1.0;
+    vec4 orm  = texture(ormArray, vec3(uv, layer));
+
+    vec3 N = normalize(TBN * vec3(nMap.xy * 0.85, nMap.z));
+    if (dot(N, geoN) < 0.0) N = geoN;
+
+    vec3 albedo = albS.rgb * pc.baseColor.rgb;
+    float rough = clamp(orm.g * pc.matParams.x, 0.14, 1.0);
+    float metal = clamp(orm.b * pc.matParams.y, 0.0, 1.0);
+    float matAO = orm.r;
+
+    float creviceAO = 1.0;
+    if ((flags & 32) != 0 && inWorldPos.y >= 0.0 && inWorldPos.y < 0.85) {
+        creviceAO = mix(0.32, 1.0, smoothstep(0.0, 0.85, inWorldPos.y));
+    }
+
+    if (ubo.counts.y == 1 && (flags & 32) != 0 && geoN.y > 0.85) {
+        rough = mix(rough, 0.24, smoothstep(0.45, 0.85, 1.0 - orm.a) * 0.55);
+        albedo *= 0.88;
+    }
+
+    vec3 dndu = dFdx(N);
+    vec3 dndv = dFdy(N);
+    float nVar = clamp(dot(dndu, dndu) + dot(dndv, dndv), 0.0, 0.65);
+    rough = clamp(sqrt(rough * rough + nVar * 0.42), 0.16, 1.0);
+
+    float ssao = 1.0;
+    if (!isReflectPass && quality < 2) {
+        vec2 sUV = clamp(gl_FragCoord.xy * ubo.screenParams.zw, 0.0, 1.0);
+        ssao = texture(ssaoMap, sUV).r;
+    }
+    float totalAO = matAO * creviceAO * ssao;
+
+    vec3 F0 = mix(vec3(0.04), albedo, metal);
+    float NdotV = max(dot(N, V), 1e-4);
+    bool isSSS = (flags & 64) != 0;
+
+    vec3 Lo = vec3(0.0);
+
+    // 1. Directional Moonlight (skip shadow & GGX when facing away)
+    {
+        vec3 L = normalize(ubo.moonDirIntensity.xyz);
+        float rawNdotL = dot(N, L);
+        float NdotL = max(rawNdotL, 0.0);
+        if (NdotL > 0.0 || isSSS) {
+            float sh = isReflectPass ? 1.0 : calcMoonShadow(inShadowCoord, NdotL, quality);
+            float moonPow = ubo.moonDirIntensity.w + ubo.moonColorFlash.w * 2.4;
+            vec3 rad = ubo.moonColorFlash.rgb * moonPow;
+
+            if (NdotL > 0.0) {
+                vec3 H = normalize(L + V);
+                float D = D_GGX(max(dot(N, H), 0.0), rough);
+                float G = G_Smith(NdotV, NdotL, rough);
+                vec3 F = F_Schlick(max(dot(H, V), 0.0), F0);
+                vec3 kD = (1.0 - F) * (1.0 - metal);
+                vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
+                Lo += (kD * albedo / PI + spec) * rad * NdotL * sh;
+            }
+            if (isSSS) {
+                float wrap = max((rawNdotL + 0.45) / 1.45, 0.0);
+                Lo += albedo * rad * wrap * 0.22 * (0.25 + 0.75 * sh);
+            }
+        }
+    }
+
+    // 2. Dynamic Flickering Point Lights (early-out when facing away or out of range)
+    int lightCount = ubo.counts.x;
+    for (int i = 0; i < lightCount; ++i) {
+        vec3 lPos = ubo.lights[i].posRadius.xyz;
+        float rad = ubo.lights[i].posRadius.w;
+        vec3 Lvec = lPos - inWorldPos;
+        float d = length(Lvec);
+        if (d >= rad) continue;
+
+        vec3 L = Lvec / max(d, 1e-4);
+        float rawNdotL = dot(N, L);
+        float NdotL = max(rawNdotL, 0.0);
+        if (NdotL <= 0.0 && !isSSS) continue;
+
+        float ratio = d / rad;
+        float r2 = ratio * ratio;
+        float win = clamp(1.0 - r2 * r2, 0.0, 1.0);
+        float att = (win * win) / (0.42 + d * d * 0.44);
+        vec3 radiance = ubo.lights[i].colorIntensity.rgb * ubo.lights[i].colorIntensity.w * att;
+
+        float pSh = 1.0;
+        if (quality == 0 && !isReflectPass && ubo.pointShadowPosRad.w > 0.1 && distance(lPos, ubo.pointShadowPosRad.xyz) < 0.25) {
+            pSh = calcPointShadow(inWorldPos, ubo.pointShadowPosRad.xyz, ubo.pointShadowPosRad.w);
+        }
+
+        if (NdotL > 0.0) {
+            vec3 H = normalize(L + V);
+            float D = D_GGX(max(dot(N, H), 0.0), rough);
+            float G = G_Smith(NdotV, NdotL, rough);
+            vec3 F = F_Schlick(max(dot(H, V), 0.0), F0);
+            vec3 kD = (1.0 - F) * (1.0 - metal);
+            vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
+            Lo += (kD * albedo / PI + spec) * radiance * NdotL * pSh;
+        }
+        if (isSSS) {
+            float wrap = max((rawNdotL + 0.55) / 1.55, 0.0);
+            Lo += albedo * radiance * wrap * 0.26 * (0.20 + 0.80 * pSh);
+        }
+    }
+
+    vec3 R = reflect(-V, N);
+    vec3 envDiff = ubo.ambientFogDensity.rgb * albedo * totalAO;
+    vec3 F_ibl = F_Schlick(NdotV, F0);
+    vec3 envSpec = sampleNightIBL(R, rough, float(ubo.counts.y)) * F_ibl * mix(1.0 - rough * 0.85, 1.0, metal) * totalAO;
+
+    if (quality < 2 && hasReflect && !isReflectPass && geoN.y > 0.90 && inWorldPos.y < 0.04 && (flags & 32) != 0 && rough < 0.30) {
+        vec4 rClip = ubo.reflectViewProj * vec4(inWorldPos, 1.0);
+        vec2 rUV = clamp(rClip.xy / max(abs(rClip.w), 1e-4) * 0.5 + 0.5, 0.002, 0.998);
+        vec3 pRefl = texture(reflectMap, rUV).rgb;
+        envSpec = mix(envSpec, pRefl * (0.10 + 0.48 * F_ibl.r), (0.30 - rough) / 0.30);
+    }
+
+    float rimTerm = pow(clamp(1.0 - NdotV, 0.0, 1.0), 3.4);
+    vec3 rimCol = ubo.moonColorFlash.rgb * rimTerm * pc.extra.y * (0.20 + 0.80 * totalAO);
+    if ((flags & 128) != 0) {
+        float sheen = pow(clamp(1.0 - NdotV, 0.0, 1.0), 4.0) * 0.32;
+        rimCol += (ubo.moonColorFlash.rgb * 0.65 + vec3(0.16, 0.12, 0.18)) * sheen;
+    }
+
+    vec3 color = envDiff + envSpec + Lo + rimCol + pc.emissiveLayer.rgb;
+
+    if (ubo.fogColorDarkness.w > 0.01) {
+        float pd = length(inWorldPos.xz - ubo.playerPosLamp.xz);
+        float vis = exp(-pd * 0.42 * (1.0 - ubo.playerPosLamp.w));
+        color *= mix(0.08, 1.0, vis);
+    }
+
+    float camDist = length(ubo.camPosTime.xyz - inWorldPos);
+    float fogAmt = 1.0 - exp(-max(camDist - 16.0, 0.0) * ubo.ambientFogDensity.w);
+    color = mix(color, ubo.fogColorDarkness.rgb, clamp(fogAmt, 0.0, 0.60));
+
+    // Translucent ectoplasm ghost (respects breathing alpha pulse & hit flash from CPU)
+    float alpha = pc.baseColor.a;
+    if ((flags & 1) != 0) {
+        float fres = pow(clamp(1.0 - NdotV, 0.0, 1.0), 1.9);
+        color = vec3(0.06, 0.24, 0.22) + vec3(0.14, 0.62, 0.48) * (0.35 + 0.85 * fres) + pc.emissiveLayer.rgb * 0.55;
+        float pulseScale = clamp(pc.baseColor.a / 0.70, 0.75, 1.20);
+        alpha = clamp((0.24 + 0.56 * fres) * pulseScale, 0.0, 0.86);
+    }
+
+    outColor = vec4(color, alpha);
+}
+
+===== ./shaders/glsl/particle.vert =====
+#version 450
+
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in float inSize;
+layout(location = 2) in vec4 inColor;
+layout(location = 3) in uint inKind;
+
+layout(push_constant) uniform BBPC {
+    mat4 viewProj;
+} pc;
+
+layout(location = 0) out vec2 outUV;
+layout(location = 1) out vec4 outColor;
+layout(location = 2) flat out uint outKind;
+
+void main() {
+    const vec2 corners[6] = vec2[](
+        vec2(-0.5, -0.5), vec2( 0.5, -0.5), vec2( 0.5,  0.5),
+        vec2(-0.5, -0.5), vec2( 0.5,  0.5), vec2(-0.5,  0.5)
+    );
+    vec2 c = corners[gl_VertexIndex];
+    vec3 wp;
+
+    if (inKind == 5u) {
+        // Horizontal wet-floor rain splash ripple ring
+        wp = inPos + vec3(c.x * inSize * 2.0, 0.0, c.y * inSize * 2.0);
+    } else if (inKind == 0u) {
+        // Slanted motion-blurred rain streak
+        vec3 right = vec3(0.7071, 0.0, -0.7071);
+        vec3 streak = normalize(vec3(-0.08, 1.0, 0.05));
+        wp = inPos + right * (c.x * inSize * 0.085) + streak * (c.y * inSize * 3.1);
+    } else {
+        // Isometric billboard facing camera
+        vec3 right = vec3(0.7071, 0.0, -0.7071);
+        vec3 up = vec3(-0.365, 0.857, -0.365);
+        wp = inPos + right * (c.x * inSize * 2.0) + up * (c.y * inSize * 2.0);
+    }
+
+    outUV = c * 2.0; // -1..1
+    outColor = inColor;
+    outKind = inKind;
+    gl_Position = pc.viewProj * vec4(wp, 1.0);
+}
+
+===== ./shaders/glsl/prepass.vert =====
+#version 450
+
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec2 inUV;
+layout(location = 3) in vec4 inTangent;
+
+struct GPULight {
+    vec4 posRadius;
+    vec4 colorIntensity;
+};
+
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 invProj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    mat4 reflectViewProj;
+    vec4 camPosTime;
+    vec4 screenParams;
+    vec4 moonDirIntensity;
+    vec4 moonColorFlash;
+    vec4 ambientFogDensity;
+    vec4 fogColorDarkness;
+    vec4 playerPosLamp;
+    vec4 pointShadowPosRad;
+    ivec4 counts;
+    GPULight lights[16];
+} ubo;
+
+layout(push_constant) uniform ObjPC {
+    mat4 model;
+    vec4 baseColor;
+    vec4 emissiveLayer;
+    vec4 matParams;
+    vec4 extra; // x=pomScale, y=rimStrength, z=mode/weight, w=swayAmp
+} pc;
+
+layout(location = 0) out vec3 outViewNormal;
+layout(location = 1) out vec3 outViewPos;
+layout(location = 2) out vec3 outWorldPos;
+
+vec3 applyClothSway(vec3 p, int flags, float t) {
+    float amp = pc.extra.w;
+    if (amp <= 0.0001) return p;
+
+    if ((flags & 1) != 0) {
+        float gSpd = clamp(pc.extra.z, 0.0, 1.0);
+        float shroud = pow(clamp(1.0 - (p.y - 0.15) / 1.35, 0.0, 1.0), 1.3);
+        float m = 0.15 + 0.85 * shroud;
+        p.x += sin(t * 2.8 + p.z * 3.8 + p.y * 2.6) * amp * m;
+        p.z += cos(t * 2.3 + p.x * 3.6 + p.y * 2.2) * amp * 0.75 * m - gSpd * amp * 1.1 * shroud;
+    } else if (pc.extra.z < -0.5) {
+        float ww = clamp(-pc.extra.z - 1.0, 0.0, 1.0);
+        float tip = clamp((p.y - 1.64) / 0.36, 0.0, 1.0);
+        tip *= tip;
+        p.x += sin(t * (3.4 + 2.4 * ww) + p.z * 6.5) * amp * (0.45 + 0.65 * ww) * tip;
+        p.z += (cos(t * 2.9 + p.x * 6.0) * 0.35 - ww * 0.95) * amp * tip;
+    } else {
+        float ww = clamp(pc.extra.z, 0.0, 1.0);
+        float hem = clamp(1.0 - p.y / 0.92, 0.0, 1.0);
+        hem *= hem;
+        p.x += sin(p.z * 6.0 + t * (3.2 + 3.0 * ww)) * amp * (0.45 + 0.85 * ww) * hem;
+        p.y += (0.5 + 0.5 * cos(p.x * 7.5 + p.z * 7.5 + t * 4.5)) * amp * 0.28 * hem;
+        p.z += (cos(p.x * 5.2 + t * 3.6) * 0.45 - ww * 1.15) * amp * hem;
+    }
+    return p;
+}
+
+void main() {
+    int flags = int(pc.matParams.w + 0.5);
+    vec3 pos = applyClothSway(inPos, flags, ubo.camPosTime.w);
+
+    vec4 wp = pc.model * vec4(pos, 1.0);
+    vec4 vp = ubo.view * wp;
+    mat3 normalMat = mat3(transpose(inverse(pc.model)));
+    vec3 wn = normalize(normalMat * inNormal);
+    outViewNormal = mat3(ubo.view) * wn;
+    outViewPos = vp.xyz;
+    outWorldPos = wp.xyz;
+    gl_Position = ubo.proj * vp;
+}
+
+===== ./shaders/glsl/point_shadow.vert =====
+#version 450
+
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec2 inUV;
+layout(location = 3) in vec4 inTangent;
+
+layout(set = 0, binding = 0) uniform PointFaceUBO {
+    mat4 faceViewProj;
+    vec4 lightPosRadius;
+} face;
+
+layout(push_constant) uniform ObjPC {
+    mat4 model;
+    vec4 baseColor;
+    vec4 emissiveLayer;
+    vec4 matParams;
+    vec4 extra;
+} pc;
+
+layout(location = 0) out vec3 outWorldPos;
+
+void main() {
+    vec4 wp = pc.model * vec4(inPos, 1.0);
+    outWorldPos = wp.xyz;
+    gl_Position = face.faceViewProj * wp;
+}
+
+===== ./shaders/glsl/fire.vert =====
+#version 450
+
+layout(location = 0) in vec3 inPos;       // instance flame base world pos
+layout(location = 1) in float inWidth;    // instance width
+layout(location = 2) in float inHeight;   // instance height
+layout(location = 3) in float inSeed;     // instance seed
+layout(location = 4) in float inIntensity;// instance HDR brightness
+layout(location = 5) in float inSmokeAmt; // unused/reserved
+
+struct GPULight {
+    vec4 posRadius;
+    vec4 colorIntensity;
+};
+
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 invProj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    mat4 reflectViewProj;
+    vec4 camPosTime;
+    vec4 screenParams;
+    vec4 moonDirIntensity;
+    vec4 moonColorFlash;
+    vec4 ambientFogDensity;
+    vec4 fogColorDarkness;
+    vec4 playerPosLamp;
+    vec4 pointShadowPosRad;
+    ivec4 counts;
+    GPULight lights[16];
+} ubo;
+
+layout(location = 0) out vec2 outUV;      // y=0 base, y=1 tip
+layout(location = 1) out float outSeed;
+layout(location = 2) out float outIntensity;
+
+void main() {
+    const vec2 corners[6] = vec2[](
+        vec2(-0.5, 0.0), vec2( 0.5, 0.0), vec2( 0.5, 1.0),
+        vec2(-0.5, 0.0), vec2( 0.5, 1.0), vec2(-0.5, 1.0)
+    );
+    vec2 c = corners[gl_VertexIndex];
+    // Upright camera-facing billboard
+    vec3 right = normalize(vec3(ubo.view[0][0], ubo.view[1][0], ubo.view[2][0]));
+    vec3 up = vec3(0.0, 1.0, 0.0);
+
+    float t = ubo.camPosTime.w;
+    float wobble = 1.0 + 0.08 * sin(t * 14.0 + inSeed * 7.1) + 0.05 * sin(t * 23.0 + inSeed * 3.3);
+    vec3 wp = inPos + right * (c.x * inWidth * wobble) + up * (c.y * inHeight * wobble);
+
+    outUV = vec2(c.x + 0.5, c.y);
+    outSeed = inSeed;
+    outIntensity = inIntensity;
+    gl_Position = ubo.viewProj * vec4(wp, 1.0);
+}
+
+===== ./shaders/glsl/bloom_blur.frag =====
+#version 450
+
+layout(set = 0, binding = 0) uniform sampler2D uInputTex;
+
+layout(push_constant) uniform BlurPC {
+    vec2 texelStep;
+    float radius;
+    float pad;
+} pc;
+
+layout(location = 0) in vec2 inUV;
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    const float weights[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+    vec3 result = texture(uInputTex, inUV).rgb * weights[0];
+    vec2 stepUV = pc.texelStep * pc.radius;
+    for (int i = 1; i < 5; ++i) {
+        result += texture(uInputTex, inUV + stepUV * float(i)).rgb * weights[i];
+        result += texture(uInputTex, inUV - stepUV * float(i)).rgb * weights[i];
+    }
+    outColor = vec4(result, 1.0);
+}
+
+===== ./shaders/glsl/shadow.frag =====
+#version 450
+
+void main() {
+}
+
+===== ./shaders/glsl/uioverlay.vert =====
+#version 450
+
+layout(location = 0) in vec2 inPos;
+layout(location = 1) in vec2 inUV;
+layout(location = 2) in vec4 inColor;
+
+layout(push_constant) uniform PushConstants {
+    vec2 scale;
+    vec2 translate;
+} pushConstants;
+
+layout(location = 0) out vec2 outUV;
+layout(location = 1) out vec4 outColor;
+
+void main() {
+    outUV = inUV;
+    outColor = inColor;
+    gl_Position = vec4(inPos * pushConstants.scale + pushConstants.translate, 0.0, 1.0);
+}
+
+===== ./shaders/glsl/fire.frag =====
+#version 450
+
+layout(location = 0) in vec2 inUV;
+layout(location = 1) in float inSeed;
+layout(location = 2) in float inIntensity;
+
+layout(location = 0) out vec4 outColor;
+
+struct GPULight {
+    vec4 posRadius;
+    vec4 colorIntensity;
+};
+
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 invProj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    mat4 reflectViewProj;
+    vec4 camPosTime;
+    vec4 screenParams;
+    vec4 moonDirIntensity;
+    vec4 moonColorFlash;
+    vec4 ambientFogDensity;
+    vec4 fogColorDarkness;
+    vec4 playerPosLamp;
+    vec4 pointShadowPosRad;
+    ivec4 counts;
+    GPULight lights[16];
+} ubo;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; ++i) {
+        v += a * noise(p);
+        p *= 2.08;
+        a *= 0.5;
+    }
+    return v;
+}
+
+void main() {
+    float t = ubo.camPosTime.w;
+    vec2 p = vec2((inUV.x - 0.5) * 2.0, inUV.y);
+
+    // Domain-warped rising flame turbulence
+    vec2 nUV = vec2(p.x * 2.2, p.y * 2.8 - t * 4.4) + vec2(inSeed * 5.7, inSeed * 2.1);
+    float warp = fbm(nUV * 1.15) - 0.5;
+    p.x += warp * (0.28 + 0.72 * p.y);
+
+    // Organic teardrop silhouette narrowing toward flickering tip
+    float halfW = (1.0 - pow(clamp(p.y, 0.0, 1.0), 0.72)) * 0.78;
+    float shape = 1.0 - abs(p.x) / max(halfW, 0.03);
+    shape *= smoothstep(0.0, 0.14, p.y) * smoothstep(1.0, 0.18, p.y);
+
+    float turb = fbm(vec2(p.x * 3.1, p.y * 3.8 - t * 6.2) + inSeed * 9.3);
+    float heat = clamp(shape * 1.42 + (turb - 0.42) * 0.78 * (0.35 + p.y), 0.0, 1.0);
+    if (heat < 0.05) discard;
+
+    // Physical blackbody ramp: deep crimson -> amber-orange -> blinding yellow-white core
+    vec3 col = mix(vec3(0.55, 0.04, 0.01), vec3(1.45, 0.36, 0.03), smoothstep(0.06, 0.42, heat));
+    col = mix(col, vec3(2.8, 1.35, 0.22), smoothstep(0.38, 0.72, heat));
+    col = mix(col, vec3(5.2, 4.4, 2.8), smoothstep(0.70, 0.96, heat));
+
+    // Soft additive HDR halo
+    float alpha = smoothstep(0.06, 0.38, heat);
+    outColor = vec4(col * inIntensity * alpha, alpha);
+}
+
+===== ./shaders/glsl/bloom_bright.frag =====
+#version 450
+
+layout(set = 0, binding = 0) uniform sampler2D uSceneHDR;
+
+layout(location = 0) in vec2 inUV;
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    vec3 col = texture(uSceneHDR, inUV).rgb;
+    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    float soft = clamp((lum - 0.85) / 0.55, 0.0, 1.0);
+    soft = soft * soft;
+    outColor = vec4(col * soft, 1.0);
+}
+
+===== ./shaders/glsl/pbr.vert =====
+#version 450
+
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec2 inUV;
+layout(location = 3) in vec4 inTangent;
+
+struct GPULight {
+    vec4 posRadius;
+    vec4 colorIntensity;
+};
+
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 invProj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    mat4 reflectViewProj;
+    vec4 camPosTime;
+    vec4 screenParams;
+    vec4 moonDirIntensity;
+    vec4 moonColorFlash;
+    vec4 ambientFogDensity;
+    vec4 fogColorDarkness;
+    vec4 playerPosLamp;
+    vec4 pointShadowPosRad;
+    ivec4 counts;
+    GPULight lights[16];
+} ubo;
+
+layout(push_constant) uniform ObjPC {
+    mat4 model;
+    vec4 baseColor;
+    vec4 emissiveLayer;
+    vec4 matParams;
+    vec4 extra; // x=pomScale, y=rimStrength, z=mode/weight, w=swayAmp
+} pc;
+
+layout(location = 0) out vec3 outWorldPos;
+layout(location = 1) out vec3 outNormal;
+layout(location = 2) out vec2 outUV;
+layout(location = 3) out vec4 outTangent;
+layout(location = 4) out vec4 outShadowCoord;
+layout(location = 5) out float outLocalY;
+
+vec3 applyClothSway(vec3 p, int flags, float t) {
+    float amp = pc.extra.w;
+    if (amp <= 0.0001) return p;
+
+    if ((flags & 1) != 0) {
+        // Ghost shroud: strong dual-frequency wave at bottom hem, gentle drift at head
+        float gSpd = clamp(pc.extra.z, 0.0, 1.0);
+        float shroud = pow(clamp(1.0 - (p.y - 0.15) / 1.35, 0.0, 1.0), 1.3);
+        float m = 0.15 + 0.85 * shroud;
+        p.x += sin(t * 2.8 + p.z * 3.8 + p.y * 2.6) * amp * m;
+        p.z += cos(t * 2.3 + p.x * 3.6 + p.y * 2.2) * amp * 0.75 * m - gSpd * amp * 1.1 * shroud;
+    } else if (pc.extra.z < -0.5) {
+        // Bride hair & lightning streaks: face/eyes/choker (y <= 1.64) stay 100% locked
+        float ww = clamp(-pc.extra.z - 1.0, 0.0, 1.0);
+        float tip = clamp((p.y - 1.64) / 0.36, 0.0, 1.0);
+        tip *= tip;
+        p.x += sin(t * (3.4 + 2.4 * ww) + p.z * 6.5) * amp * (0.45 + 0.65 * ww) * tip;
+        p.z += (cos(t * 2.9 + p.x * 6.0) * 0.35 - ww * 0.95) * amp * tip;
+    } else {
+        // Bride dress: waist/corset (y >= 0.92) stays 100% locked to torso
+        float ww = clamp(pc.extra.z, 0.0, 1.0);
+        float hem = clamp(1.0 - p.y / 0.92, 0.0, 1.0);
+        hem *= hem;
+        p.x += sin(p.z * 6.0 + t * (3.2 + 3.0 * ww)) * amp * (0.45 + 0.85 * ww) * hem;
+        p.y += (0.5 + 0.5 * cos(p.x * 7.5 + p.z * 7.5 + t * 4.5)) * amp * 0.28 * hem;
+        p.z += (cos(p.x * 5.2 + t * 3.6) * 0.45 - ww * 1.15) * amp * hem;
+    }
+    return p;
+}
+
+void main() {
+    int flags = int(pc.matParams.w + 0.5);
+    vec3 pos = applyClothSway(inPos, flags, ubo.camPosTime.w);
+
+    vec4 wp = pc.model * vec4(pos, 1.0);
+    mat3 normalMat = mat3(transpose(inverse(pc.model)));
+    vec3 wn = normalize(normalMat * inNormal);
+    vec3 wt = normalize(mat3(pc.model) * inTangent.xyz);
+    float tw = inTangent.w;
+
+    vec2 uv = inUV * pc.matParams.z;
+    if ((flags & 32) != 0) {
+        vec3 an = abs(wn);
+        if (an.y >= an.x && an.y >= an.z) {
+            uv = wp.xz * 0.5 * pc.matParams.z;
+            wt = vec3(1.0, 0.0, 0.0);
+            tw = 1.0;
+        } else if (an.x >= an.z) {
+            uv = vec2(wp.z, -wp.y) * 0.42 * pc.matParams.z;
+            wt = vec3(0.0, 0.0, 1.0);
+            tw = 1.0;
+        } else {
+            uv = vec2(wp.x, -wp.y) * 0.42 * pc.matParams.z;
+            wt = vec3(1.0, 0.0, 0.0);
+            tw = 1.0;
+        }
+    }
+
+    outWorldPos = wp.xyz;
+    outNormal = wn;
+    outUV = uv;
+    outTangent = vec4(wt, tw);
+    outShadowCoord = ubo.lightViewProj * wp;
+    outLocalY = inPos.y;
+    gl_Position = ubo.viewProj * wp;
+}
+
+===== ./shaders/glsl/shadow.vert =====
+#version 450
+
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec2 inUV;
+layout(location = 3) in vec4 inTangent;
+
+struct GPULight {
+    vec4 posRadius;
+    vec4 colorIntensity;
+};
+
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 invProj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    mat4 reflectViewProj;
+    vec4 camPosTime;
+    vec4 screenParams;
+    vec4 moonDirIntensity;
+    vec4 moonColorFlash;
+    vec4 ambientFogDensity;
+    vec4 fogColorDarkness;
+    vec4 playerPosLamp;
+    vec4 pointShadowPosRad;
+    ivec4 counts;
+    GPULight lights[16];
+} ubo;
+
+layout(push_constant) uniform ObjPC {
+    mat4 model;
+    vec4 baseColor;
+    vec4 emissiveLayer;
+    vec4 matParams;
+    vec4 extra; // x=pomScale, y=rimStrength, z=mode/weight, w=swayAmp
+} pc;
+
+vec3 applyClothSway(vec3 p, int flags, float t) {
+    float amp = pc.extra.w;
+    if (amp <= 0.0001) return p;
+
+    if ((flags & 1) != 0) {
+        float gSpd = clamp(pc.extra.z, 0.0, 1.0);
+        float shroud = pow(clamp(1.0 - (p.y - 0.15) / 1.35, 0.0, 1.0), 1.3);
+        float m = 0.15 + 0.85 * shroud;
+        p.x += sin(t * 2.8 + p.z * 3.8 + p.y * 2.6) * amp * m;
+        p.z += cos(t * 2.3 + p.x * 3.6 + p.y * 2.2) * amp * 0.75 * m - gSpd * amp * 1.1 * shroud;
+    } else if (pc.extra.z < -0.5) {
+        float ww = clamp(-pc.extra.z - 1.0, 0.0, 1.0);
+        float tip = clamp((p.y - 1.64) / 0.36, 0.0, 1.0);
+        tip *= tip;
+        p.x += sin(t * (3.4 + 2.4 * ww) + p.z * 6.5) * amp * (0.45 + 0.65 * ww) * tip;
+        p.z += (cos(t * 2.9 + p.x * 6.0) * 0.35 - ww * 0.95) * amp * tip;
+    } else {
+        float ww = clamp(pc.extra.z, 0.0, 1.0);
+        float hem = clamp(1.0 - p.y / 0.92, 0.0, 1.0);
+        hem *= hem;
+        p.x += sin(p.z * 6.0 + t * (3.2 + 3.0 * ww)) * amp * (0.45 + 0.85 * ww) * hem;
+        p.y += (0.5 + 0.5 * cos(p.x * 7.5 + p.z * 7.5 + t * 4.5)) * amp * 0.28 * hem;
+        p.z += (cos(p.x * 5.2 + t * 3.6) * 0.45 - ww * 1.15) * amp * hem;
+    }
+    return p;
+}
+
+void main() {
+    int flags = int(pc.matParams.w + 0.5);
+    vec3 pos = applyClothSway(inPos, flags, ubo.camPosTime.w);
+    vec4 wp = pc.model * vec4(pos, 1.0);
+    gl_Position = ubo.lightViewProj * wp;
+}
+
+===== ./shaders/glsl/volumetric.frag =====
+#version 450
+
+layout(location = 0) in vec2 inUV;
+layout(location = 1) in vec3 inWorldPos;
+layout(location = 0) out vec4 outColor;
+
+struct GPULight {
+    vec4 posRadius;
+    vec4 colorIntensity;
+};
+
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 invProj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    mat4 reflectViewProj;
+    vec4 camPosTime;
+    vec4 screenParams;
+    vec4 moonDirIntensity;
+    vec4 moonColorFlash;
+    vec4 ambientFogDensity;
+    vec4 fogColorDarkness;
+    vec4 playerPosLamp;
+    vec4 pointShadowPosRad;
+    ivec4 counts;
+    GPULight lights[16];
+} ubo;
+
+layout(set = 0, binding = 1) uniform sampler2D depthMap;
+
+layout(push_constant) uniform VolPC {
+    vec4 posRadius;
+    vec4 colorMode;
+} pc;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; ++i) {
+        v += a * noise(p);
+        p *= 2.02;
+        a *= 0.5;
+    }
+    return v;
+}
+
+float linearizeOrtho(float z) {
+    // Soft intersection fade in NDC depth [0..1] (works seamlessly with ortho)
+    return z;
+}
+
+void main() {
+    float t = ubo.camPosTime.w;
+    vec2 sUV = clamp(gl_FragCoord.xy * ubo.screenParams.zw, 0.0, 1.0);
+    float sceneD = texture(depthMap, sUV).r;
+    float curD = gl_FragCoord.z;
+    float softDepth = smoothstep(0.0, 0.045, linearizeOrtho(sceneD) - linearizeOrtho(curD));
+
+    if (pc.colorMode.a < 0.5) {
+        // Soft feathered moonlight shaft (ZERO sharp triangle edge, ZERO floor moiré!)
+        float horiz = pow(sin(clamp(inUV.x, 0.0, 1.0) * 3.14159265), 2.8);
+        float vert = smoothstep(0.0, 0.24, inUV.y) * smoothstep(1.0, 0.22, inUV.y);
+        float dust = 0.65 + 0.55 * fbm(vec2(inUV.x * 5.0 + t * 0.06, inUV.y * 4.0 - t * 0.09));
+        float alpha = horiz * vert * dust * softDepth * (0.14 + ubo.moonColorFlash.w * 0.14);
+        outColor = vec4(pc.colorMode.rgb * alpha, alpha);
+    } else {
+        // Swirling FBM ground mist illuminated dynamically by warm fire & cold moon!
+        vec2 centered = (inUV - 0.5) * 2.0;
+        float radial = smoothstep(1.0, 0.28, length(centered));
+        float fog = fbm(inWorldPos.xz * 0.34 + vec2(t * 0.055, -t * 0.032));
+        float fog2 = fbm(inWorldPos.xz * 0.62 - vec2(t * 0.03, t * 0.045));
+        float density = smoothstep(0.32, 0.85, fog * 0.65 + fog2 * 0.35) * radial * softDepth;
+
+        vec3 mistCol = pc.colorMode.rgb;
+        for (int i = 0; i < ubo.counts.x; ++i) {
+            float d = length(inWorldPos.xz - ubo.lights[i].posRadius.xz);
+            float rad = ubo.lights[i].posRadius.w;
+            if (d < rad) {
+                float att = clamp(1.0 - d / rad, 0.0, 1.0);
+                mistCol += ubo.lights[i].colorIntensity.rgb * ubo.lights[i].colorIntensity.w * att * att * 0.075;
+            }
+        }
+        float alpha = density * 0.20;
+        outColor = vec4(mistCol * alpha, alpha);
+    }
+}
+
+===== ./shaders/glsl/post.frag =====
+#version 450
+
+layout(location = 0) in vec2 inUV;
+layout(location = 0) out vec4 outColor;
+
+layout(set = 0, binding = 0) uniform sampler2D hdrScene;
+layout(set = 0, binding = 1) uniform sampler2D bloomTex;
+
+layout(push_constant) uniform PostPC {
+    vec4 params0; // x=bpmNorm, y=heartbeatPulse, z=lightningFlash, w=time
+    vec4 params1; // x=exposure (neg = manual sRGB encode), y=bloomStrength, z=vignette, w=gameOverFade
+    vec4 params2; // x=roomTransitionFade [0..1]
+} pc;
+
+vec3 acesFilmic(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+vec3 linearToSRGB(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), c));
+}
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+    float bpmNorm = pc.params0.x;
+    float pulse = pc.params0.y;
+    float flash = pc.params0.z;
+    float time = pc.params0.w;
+
+    bool manualSRGB = (pc.params1.x < 0.0);
+    float exposure = abs(pc.params1.x);
+    float bloomStr = pc.params1.y;
+    float vigAmt = pc.params1.z;
+    float gameOver = pc.params1.w;
+    float roomFade = clamp(pc.params2.x, 0.0, 1.0);
+
+    vec2 centered = inUV - 0.5;
+    float ca = (0.0007 + bpmNorm * 0.0028 * (0.4 + 0.6 * pulse));
+    vec2 caOff = centered * ca;
+
+    vec3 col;
+    col.r = texture(hdrScene, clamp(inUV + caOff, 0.0, 1.0)).r;
+    col.g = texture(hdrScene, inUV).g;
+    col.b = texture(hdrScene, clamp(inUV - caOff, 0.0, 1.0)).b;
+
+    vec3 bloom = texture(bloomTex, inUV).rgb;
+    col += bloom * bloomStr;
+    col *= (1.0 + flash * 0.25);
+
+    col = acesFilmic(col * exposure);
+    col = pow(col, vec3(1.06));
+
+    float dist = length(centered * vec2(1.18, 1.0));
+    float vig = smoothstep(0.95, 0.30, dist);
+    col *= mix(1.0 - vigAmt, 1.0, vig);
+
+    float redPulse = bpmNorm * bpmNorm * (0.30 + 0.70 * pulse);
+    float edge = smoothstep(0.28, 0.85, dist);
+    col = mix(col, vec3(0.75, 0.03, 0.05), clamp(edge * redPulse * 0.62, 0.0, 0.72));
+
+    if (gameOver > 0.001) {
+        float lum = dot(col, vec3(0.299, 0.587, 0.114));
+        col = mix(col, vec3(lum * 0.38, lum * 0.08, lum * 0.10), gameOver * 0.88);
+    }
+
+    // Smooth obsidian room-transition fade!
+    col = mix(col, vec3(0.006, 0.007, 0.014), smoothstep(0.0, 1.0, roomFade));
+
+    float grain = (hash12(gl_FragCoord.xy + fract(time) * 73.1) - 0.5) * 0.009;
+    col = clamp(col + grain, 0.0, 1.0);
+
+    if (manualSRGB) {
+        col = linearToSRGB(col);
+    }
+
+    outColor = vec4(col, 1.0);
+}
+
+===== ./shaders/glsl/ssao_blur.frag =====
+#version 450
+
+layout(location = 0) in vec2 inUV;
+layout(location = 0) out float outAO;
+
+layout(set = 0, binding = 0) uniform sampler2D aoMap;
+layout(set = 0, binding = 1) uniform sampler2D depthMap;
+layout(set = 0, binding = 2) uniform sampler2D normalMap;
+
+layout(push_constant) uniform BlurPC {
+    vec2 texelStep;
+    float radius;
+    float pad;
+} pc;
+
+void main() {
+    float cD = texture(depthMap, inUV).r;
+    if (cD >= 0.9999) {
+        outAO = 1.0;
+        return;
+    }
+    vec3 cN = normalize(texture(normalMap, inUV).xyz);
+
+    const float weights[5] = float[](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+    float sum = texture(aoMap, inUV).r * weights[0];
+    float wSum = weights[0];
+
+    for (int i = 1; i < 5; ++i) {
+        for (int s = -1; s <= 1; s += 2) {
+            vec2 uv = clamp(inUV + pc.texelStep * float(i * s) * pc.radius, 0.0, 1.0);
+            float d = texture(depthMap, uv).r;
+            vec3 n = normalize(texture(normalMap, uv).xyz);
+            float wD = exp(-abs(d - cD) * 420.0);
+            float wN = pow(max(dot(cN, n), 0.0), 8.0);
+            float w = weights[i] * wD * wN;
+            sum += texture(aoMap, uv).r * w;
+            wSum += w;
+        }
+    }
+
+    outAO = clamp(sum / max(wSum, 1e-4), 0.12, 1.0);
+}
+
+===== ./shaders/glsl/post.vert =====
+#version 450
+
+layout(location = 0) out vec2 outUV;
+
+void main() {
+    outUV = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(outUV * 2.0 - 1.0, 0.0, 1.0);
+}
+
+===== ./shaders/glsl/lightning.vert =====
+#version 450
+
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in float inAlpha;
+layout(location = 2) in vec4 inColor;
+
+layout(push_constant) uniform BBPC {
+    mat4 viewProj;
+} pc;
+
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    outColor = vec4(inColor.rgb * 4.5, inAlpha);
+    gl_Position = pc.viewProj * vec4(inPos, 1.0);
+}
+
+===== ./shaders/glsl/particle.frag =====
+#version 450
+
+layout(location = 0) in vec2 inUV;
+layout(location = 1) in vec4 inColor;
+layout(location = 2) flat in uint inKind;
+
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    float r = length(inUV);
+
+    if (inKind == 0u) {
+        // Silky tapered rain streak
+        float streak = (1.0 - abs(inUV.x)) * smoothstep(1.0, 0.15, abs(inUV.y));
+        outColor = vec4(inColor.rgb * streak, inColor.a * streak * 0.65);
+    } else if (inKind == 5u) {
+        // Delicate subtle rain ripple (no cartoon white circles!)
+        float ring = smoothstep(0.92, 0.84, r) * smoothstep(0.74, 0.83, r);
+        outColor = vec4(vec3(0.45, 0.56, 0.80), inColor.a * ring * 0.28);
+    } else if (inKind == 6u) {
+        // Soft translucent rising smoke wisp
+        float smoke = smoothstep(1.0, 0.18, r);
+        outColor = vec4(inColor.rgb, inColor.a * smoke * smoke * 0.72);
+    } else {
+        // HDR embers / sparks / ectoplasm / dust motes
+        float glow = smoothstep(1.0, 0.0, r);
+        glow = glow * glow;
+        float hdr = (inKind == 1u || inKind == 4u) ? 3.2 : (inKind == 3u ? 1.8 : 0.85);
+        outColor = vec4(inColor.rgb * hdr, inColor.a * glow);
+    }
+}
+
+===== ./shaders/glsl/volumetric.vert =====
+#version 450
+
+struct GPULight {
+    vec4 posRadius;
+    vec4 colorIntensity;
+};
+
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 invProj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    mat4 reflectViewProj;
+    vec4 camPosTime;
+    vec4 screenParams;
+    vec4 moonDirIntensity;
+    vec4 moonColorFlash;
+    vec4 ambientFogDensity;
+    vec4 fogColorDarkness;
+    vec4 playerPosLamp;
+    vec4 pointShadowPosRad;
+    ivec4 counts;
+    GPULight lights[16];
+} ubo;
+
+layout(push_constant) uniform VolPC {
+    vec4 posRadius; // xyz = center, w = radius
+    vec4 colorMode; // rgb = color, a = mode (0=moonbeam shaft, 1=ground mist)
+} pc;
+
+layout(location = 0) out vec2 outUV;
+layout(location = 1) out vec3 outWorldPos;
+
+void main() {
+    const vec2 corners[6] = vec2[](
+        vec2(-0.5, 0.0), vec2( 0.5, 0.0), vec2( 0.5, 1.0),
+        vec2(-0.5, 0.0), vec2( 0.5, 1.0), vec2(-0.5, 1.0)
+    );
+    vec2 c = corners[gl_VertexIndex];
+    vec3 wp;
+    if (pc.colorMode.a < 0.5) {
+        // Slanted soft moonlight shaft billboard (zero hard cone edges!)
+        vec3 right = normalize(vec3(ubo.view[0][0], ubo.view[1][0], ubo.view[2][0]));
+        vec3 axis = normalize(ubo.moonDirIntensity.xyz);
+        float w = mix(pc.posRadius.w * 2.2, pc.posRadius.w * 1.15, c.y);
+        wp = pc.posRadius.xyz + right * (c.x * w) + axis * (c.y * 8.4);
+    } else {
+        // Horizontal ground-hugging FBM mist sheet
+        wp = pc.posRadius.xyz + vec3(c.x * pc.posRadius.w * 2.0, 0.0, (c.y - 0.5) * pc.posRadius.w * 2.0);
+    }
+
+    outUV = vec2(c.x + 0.5, c.y);
+    outWorldPos = wp;
+    gl_Position = ubo.viewProj * vec4(wp, 1.0);
+}
+
+===== ./shaders/glsl/point_shadow.frag =====
+#version 450
+
+layout(location = 0) in vec3 inWorldPos;
+
+layout(set = 0, binding = 0) uniform PointFaceUBO {
+    mat4 faceViewProj;
+    vec4 lightPosRadius;
+} face;
+
+void main() {
+    float dist = length(inWorldPos - face.lightPosRadius.xyz);
+    gl_FragDepth = clamp(dist / max(face.lightPosRadius.w, 0.01), 0.0, 1.0);
+}
+
+===== ./shaders/glsl/sky.vert =====
+#version 450
+
+layout(location = 0) out vec2 outUV;
+
+void main() {
+    outUV = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(outUV * 2.0 - 1.0, 1.0, 1.0);
+}
+
+===== ./shaders/glsl/sky.frag =====
+#version 450
+
+layout(location = 0) in vec2 inUV;
+layout(location = 0) out vec4 outColor;
+
+layout(push_constant) uniform SkyPC {
+    vec4 params0; // x=time, y=lightningFlash, z=outdoor, w=victoryActive
+    vec4 params1; // x=brightness, y=isReflection, z=aspect, w=rainIntensity
+} pc;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 m = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 5; ++i) {
+        v += a * noise(p);
+        p = m * p * 2.05;
+        a *= 0.5;
+    }
+    return v;
+}
+
+void main() {
+    float t = pc.params0.x;
+    float flash = pc.params0.y;
+    float outdoor = pc.params0.z;
+    float victory = pc.params0.w;
+    bool isRefl = (pc.params1.y > 0.5);
+    float aspect = max(pc.params1.z, 0.5);
+
+    vec2 uv = inUV;
+    if (isRefl) uv.y = 1.0 - uv.y;
+
+    // Deep obsidian midnight backdrop (zero flat dusty slate wash!)
+    vec3 zenith = outdoor > 0.5 ? vec3(0.006, 0.009, 0.024) : vec3(0.004, 0.005, 0.011);
+    vec3 horizon = outdoor > 0.5 ? vec3(0.022, 0.032, 0.068) : vec3(0.010, 0.012, 0.022);
+    vec3 col = mix(zenith, horizon, smoothstep(0.05, 0.92, uv.y));
+
+    if (outdoor > 0.5) {
+        // Stars peeking faintly between storm breaks
+        vec2 sGrid = uv * vec2(220.0 * aspect, 220.0);
+        float starH = hash21(floor(sGrid));
+        vec2 sf = fract(sGrid) - 0.5;
+        float star = smoothstep(0.18, 0.02, length(sf)) * step(0.9965, starH) * (1.0 - smoothstep(0.55, 0.9, uv.y));
+        col += vec3(0.45, 0.55, 0.85) * star * 0.55;
+
+        // Cratered full moon with soft Mie atmospheric corona
+        vec2 moonPos = vec2(0.24, 0.19);
+        vec2 md = vec2((uv.x - moonPos.x) * aspect, uv.y - moonPos.y);
+        float mDist = length(md);
+        float moonR = 0.056;
+
+        float corona = exp(-mDist * 7.5) * 0.42 + exp(-mDist * 2.8) * 0.10;
+        col += vec3(0.32, 0.44, 0.82) * corona;
+
+        if (mDist < moonR * 1.15) {
+            float disc = smoothstep(moonR, moonR * 0.94, mDist);
+            vec2 mUV = md / moonR;
+            float z = sqrt(max(0.0, 1.0 - dot(mUV, mUV)));
+            float crater = fbm(mUV * 3.8 + vec2(1.7, 4.1));
+            float fineC = fbm(mUV * 11.0 - vec2(3.2, 0.8));
+            float mare = smoothstep(0.36, 0.72, crater) * 0.48 + (fineC - 0.5) * 0.14;
+            float limb = pow(clamp(z, 0.0, 1.0), 0.35);
+            vec3 moonSurf = vec3(1.15, 1.25, 1.60) * (1.0 - mare * 0.45) * (0.68 + 0.32 * limb);
+            col = mix(col, moonSurf, disc);
+        }
+
+        // Dramatic churning volumetric storm clouds backlit silver around moon
+        vec2 cUV = vec2(uv.x * aspect * 2.1 + t * 0.018, uv.y * 2.8);
+        vec2 warp = vec2(fbm(cUV * 1.1 + t * 0.025), fbm(cUV * 1.1 - t * 0.02));
+        float cloud = fbm(cUV + warp * 0.75);
+        float cloudRim = fbm(cUV + warp * 0.75 + normalize(moonPos - uv) * 0.07);
+        float density = smoothstep(0.38, 0.78, cloud);
+        float silverEdge = clamp((cloud - cloudRim) * 3.2, 0.0, 1.0) * exp(-mDist * 2.2);
+
+        vec3 cloudDark = vec3(0.008, 0.011, 0.024);
+        vec3 cloudLit  = vec3(0.22, 0.30, 0.52);
+        vec3 cloudCol = mix(cloudDark, cloudLit, silverEdge * 0.9 + flash * 0.85);
+        col = mix(col, cloudCol, density * (0.68 + 0.25 * smoothstep(0.0, 0.65, uv.y)));
+
+        // Distant gothic castle ridge & spire silhouettes near bottom horizon
+        if (!isRefl) {
+            float ridge = 0.83 - 0.05 * fbm(vec2(uv.x * 7.5 + 1.2, 0.0))
+                               - 0.025 * sin(uv.x * 26.0);
+            float spire = smoothstep(0.018, 0.0, abs(uv.x - 0.78)) * 0.17
+                        + smoothstep(0.012, 0.0, abs(uv.x - 0.75)) * 0.10
+                        + smoothstep(0.015, 0.0, abs(uv.x - 0.12)) * 0.11;
+            float sil = smoothstep(ridge - spire - 0.006, ridge - spire + 0.006, uv.y);
+            col = mix(col, vec3(0.004, 0.006, 0.014), sil * 0.88);
+        }
+    } else {
+        // Subtle moody vignette drifting mist inside castle/crypt
+        float wisp = fbm(uv * 3.2 + vec2(t * 0.02, -t * 0.015));
+        col += vec3(0.012, 0.014, 0.026) * smoothstep(0.45, 0.85, wisp);
+    }
+
+    // Sheet lightning flash illumination
+    vec3 flashTint = victory > 0.5 ? vec3(0.32, 0.55, 1.0) : vec3(0.45, 0.55, 0.95);
+    col += flashTint * flash * (outdoor > 0.5 ? 0.85 : 0.28);
+
+    // Subtle deep bottom abyss fade for floating diorama presentation
+    float bottomAbyss = smoothstep(0.68, 1.0, uv.y);
+    col = mix(col, vec3(0.003, 0.004, 0.009), bottomAbyss * (isRefl ? 0.2 : 0.65));
+
+    outColor = vec4(col * pc.params1.x, 1.0);
+}
+
+===== ./shaders/glsl/bloom_down.frag =====
+#version 450
+
+layout(location = 0) in vec2 inUV;
+layout(location = 0) out vec4 outColor;
+
+layout(set = 0, binding = 0) uniform sampler2D srcTex;
+
+layout(push_constant) uniform BloomPC {
+    vec2 texelSize;
+    float filterRadius;
+    float isFirstPass;
+} pc;
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 sampleKaris(vec2 uv) {
+    vec3 c = texture(srcTex, clamp(uv, 0.0, 1.0)).rgb;
+    if (pc.isFirstPass > 0.5) {
+        float l = luminance(c);
+        float thresh = 0.85;
+        float knee = max(l - thresh, 0.0) / max(l, 1e-4);
+        c *= knee;
+        c /= (1.0 + luminance(c));
+    }
+    return c;
+}
+
+void main() {
+    vec2 t = pc.texelSize;
+    vec3 a = sampleKaris(inUV + t * vec2(-2.0, -2.0));
+    vec3 b = sampleKaris(inUV + t * vec2( 0.0, -2.0));
+    vec3 c = sampleKaris(inUV + t * vec2( 2.0, -2.0));
+    vec3 d = sampleKaris(inUV + t * vec2(-1.0, -1.0));
+    vec3 e = sampleKaris(inUV + t * vec2( 1.0, -1.0));
+    vec3 f = sampleKaris(inUV + t * vec2(-2.0,  0.0));
+    vec3 g = sampleKaris(inUV);
+    vec3 h = sampleKaris(inUV + t * vec2( 2.0,  0.0));
+    vec3 i = sampleKaris(inUV + t * vec2(-1.0,  1.0));
+    vec3 j = sampleKaris(inUV + t * vec2( 1.0,  1.0));
+    vec3 k = sampleKaris(inUV + t * vec2(-2.0,  2.0));
+    vec3 l = sampleKaris(inUV + t * vec2( 0.0,  2.0));
+    vec3 m = sampleKaris(inUV + t * vec2( 2.0,  2.0));
+
+    vec3 outC = g * 0.125;
+    outC += (a + c + k + m) * 0.03125;
+    outC += (b + f + h + l) * 0.0625;
+    outC += (d + e + i + j) * 0.125;
+
+    outColor = vec4(max(outC, vec3(0.0)), 1.0);
+}
+
+===== ./shaders/glsl/bloom_up.frag =====
+#version 450
+
+layout(location = 0) in vec2 inUV;
+layout(location = 0) out vec4 outColor;
+
+layout(set = 0, binding = 0) uniform sampler2D srcTex;
+
+layout(push_constant) uniform BloomPC {
+    vec2 texelSize;
+    float filterRadius;
+    float isFirstPass;
+} pc;
+
+void main() {
+    vec2 r = pc.texelSize * pc.filterRadius;
+    vec3 s = vec3(0.0);
+    s += texture(srcTex, clamp(inUV + vec2(-r.x, -r.y), 0.0, 1.0)).rgb * 1.0;
+    s += texture(srcTex, clamp(inUV + vec2( 0.0, -r.y), 0.0, 1.0)).rgb * 2.0;
+    s += texture(srcTex, clamp(inUV + vec2( r.x, -r.y), 0.0, 1.0)).rgb * 1.0;
+    s += texture(srcTex, clamp(inUV + vec2(-r.x,  0.0), 0.0, 1.0)).rgb * 2.0;
+    s += texture(srcTex, clamp(inUV,                    0.0, 1.0)).rgb * 4.0;
+    s += texture(srcTex, clamp(inUV + vec2( r.x,  0.0), 0.0, 1.0)).rgb * 2.0;
+    s += texture(srcTex, clamp(inUV + vec2(-r.x,  r.y), 0.0, 1.0)).rgb * 1.0;
+    s += texture(srcTex, clamp(inUV + vec2( 0.0,  r.y), 0.0, 1.0)).rgb * 2.0;
+    s += texture(srcTex, clamp(inUV + vec2( r.x,  r.y), 0.0, 1.0)).rgb * 1.0;
+    outColor = vec4(s * (1.0 / 16.0), 1.0);
+}
+
+===== ./shaders/glsl/lightning.frag =====
+#version 450
+
+layout(location = 0) in vec4 inColor;
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    outColor = inColor;
+}
+
+===== ./shaders/glsl/ssao.frag =====
+#version 450
+
+layout(location = 0) in vec2 inUV;
+layout(location = 0) out float outAO;
+
+struct GPULight {
+    vec4 posRadius;
+    vec4 colorIntensity;
+};
+
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 invProj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    mat4 reflectViewProj;
+    vec4 camPosTime;
+    vec4 screenParams;
+    vec4 moonDirIntensity;
+    vec4 moonColorFlash;
+    vec4 ambientFogDensity;
+    vec4 fogColorDarkness;
+    vec4 playerPosLamp;
+    vec4 pointShadowPosRad;
+    ivec4 counts;
+    GPULight lights[16];
+} ubo;
+
+layout(set = 0, binding = 1) uniform sampler2D depthMap;
+layout(set = 0, binding = 2) uniform sampler2D normalMap;
+
+vec3 reconstructViewPos(vec2 uv, float depth) {
+    vec4 clip = vec4(uv * 2.0 - 1.0, depth, 1.0);
+    vec4 vp = ubo.invProj * clip;
+    return vp.xyz / max(abs(vp.w), 1e-6);
+}
+
+float interleavedGradientNoise(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+void main() {
+    float centerDepth = texture(depthMap, inUV).r;
+    if (centerDepth >= 0.9999) {
+        outAO = 1.0;
+        return;
+    }
+
+    vec3 P = reconstructViewPos(inUV, centerDepth);
+    vec3 N = normalize(texture(normalMap, inUV).xyz);
+
+    float angle = interleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
+    float ca = cos(angle), sa = sin(angle);
+    mat2 rot = mat2(ca, -sa, sa, ca);
+
+    vec3 up = abs(N.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    vec3 T = normalize(cross(up, N));
+    vec3 B = cross(N, T);
+
+    const float radius = 1.15;
+    const float bias = 0.016;
+    float occ = 0.0;
+
+    const int SAMPLES = 16;
+    for (int i = 0; i < SAMPLES; ++i) {
+        float fi = (float(i) + 0.5) / float(SAMPLES);
+        float phi = float(i) * 2.3999632;
+        float rXY = sqrt(fi);
+        vec2 disk = rot * (vec2(cos(phi), sin(phi)) * rXY);
+        float zH = sqrt(max(0.0, 1.0 - fi));
+
+        vec3 hemiDir = T * disk.x + B * disk.y + N * zH;
+        float scale = mix(0.14, 1.0, fi * fi);
+        vec3 sp = P + hemiDir * (radius * scale);
+
+        vec4 sc = ubo.proj * vec4(sp, 1.0);
+        vec2 suv = sc.xy / max(abs(sc.w), 1e-6) * 0.5 + 0.5;
+        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
+
+        float sDepth = texture(depthMap, suv).r;
+        if (sDepth >= 0.9999) continue;
+
+        vec3 sPos = reconstructViewPos(suv, sDepth);
+        float rangeCheck = smoothstep(0.0, 1.0, radius / max(abs(P.z - sPos.z), 1e-3));
+        occ += (sPos.z >= sp.z + bias ? 1.0 : 0.0) * rangeCheck;
+    }
+
+    float ao = 1.0 - (occ / float(SAMPLES));
+    outAO = clamp(pow(clamp(ao, 0.0, 1.0), 3.0), 0.08, 1.0);
+}
+
+===== ./shaders/glsl/prepass.frag =====
+#version 450
+
+layout(location = 0) in vec3 inViewNormal;
+layout(location = 1) in vec3 inViewPos;
+layout(location = 2) in vec3 inWorldPos;
+
+layout(push_constant) uniform ObjPC {
+    mat4 model;
+    vec4 baseColor;
+    vec4 emissiveLayer;
+    vec4 matParams;
+    vec4 extra;
+} pc;
+
+layout(location = 0) out vec4 outNormalRough;
+
+void main() {
+    vec3 n = normalize(inViewNormal);
+    vec3 v = normalize(-inViewPos);
+    // Safe for inverted cylinder/torus winding under VK_CULL_MODE_NONE
+    if (dot(n, v) < 0.0) n = -n;
+    outNormalRough = vec4(n, clamp(pc.matParams.x, 0.05, 1.0));
+}
+
+===== ./shaders/glsl/uioverlay.frag =====
+#version 450
+
+layout(set = 0, binding = 0) uniform sampler2D fontSampler;
+
+layout(location = 0) in vec2 inUV;
+layout(location = 1) in vec4 inColor;
+
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    outColor = inColor * texture(fontSampler, inUV);
+}
