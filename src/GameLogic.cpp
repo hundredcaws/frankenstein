@@ -685,23 +685,57 @@ void GameLogic::handleInteract(GameState& s) {
         if (di.state == DoorState::Locked) {
             ItemType needed = keyColorToItem(di.lockColor);
             if (hasItem(s, needed)) {
-                startAnim(s, PlayerAnim::Unlock, 0.48f, needed); consumeItem(s, needed); di.state = DoorState::Open;
-                s.emitAudio(AudioEventType::DoorUnlock, 1.0f);
-                spawnBurst(s, di.pos + glm::vec3(0,1.2f,0), glm::vec4(keyColorRGB(di.lockColor),1), 18, 4, 2.2f);
+                startAnim(s, PlayerAnim::Unlock, 0.48f, needed);
+                consumeItem(s, needed);
+                di.state = DoorState::Open;
 
                 s.emitAudio(AudioEventType::DoorUnlock, 1.0f, 0.0f);
-                pushToast(s, std::string("Unlocked door with ") + itemName(needed) + "!"); updateObjective(s); return;
-            } else { startAnim(s, PlayerAnim::Unlock, 0.34f, held); pushToast(s, std::string("Locked! Requires ") + itemName(needed)); return; }
+
+                spawnBurst(
+                    s,
+                    di.pos + glm::vec3(0,1.2f,0),
+                    glm::vec4(keyColorRGB(di.lockColor),1),
+                    18, 4, 2.2f
+                );
+
+                pushToast(s, std::string("Unlocked door with ") +
+                    itemName(needed) + "!");
+
+                updateObjective(s);
+                return;
+            } else {
+                startAnim(s, PlayerAnim::Unlock, 0.34f, held);
+                pushToast(s, std::string("Locked! Requires ") +
+                    itemName(needed));
+                return;
+            }
         }
-        if (di.state == DoorState::Cracked) {
+                if (di.state == DoorState::Cracked) {
             if (s.hasPickaxe) {
-                startAnim(s, PlayerAnim::Bash, 0.52f, ItemType::Pickaxe); di.state = DoorState::Open;
-                s.emitAudio(AudioEventType::DoorUnlock, 1.2f);
-                s.lightningFlash = 0.25f; s.cameraShakeTimer = 0.16f; s.cameraShakeAmp = 0.22f;
-                pushToast(s, "Cracked wall shattered!"); spawnBurst(s, di.pos + glm::vec3(0,1,0), {0.55f,0.52f,0.48f,0.85f}, 28, 2, 2.8f); return;
+                startAnim(s, PlayerAnim::Bash, 0.52f, ItemType::Pickaxe);
+                di.state = DoorState::Open;
+
                 s.emitAudio(AudioEventType::PickaxeBreak, 1.0f, 0.0f);
-                pushToast(s, "Cracked wall shattered!"); spawnBurst(s, di.pos + glm::vec3(0,1,0), {0.55f,0.52f,0.48f,0.85f}, 28, 2, 2.8f); return;
-            } else { startAnim(s, PlayerAnim::Swing, 0.46f, held); pushToast(s, "Cracked wall - find the Iron Pickaxe!"); return; }
+
+                s.lightningFlash = 0.25f;
+                s.cameraShakeTimer = 0.16f;
+                s.cameraShakeAmp = 0.22f;
+
+                pushToast(s, "Cracked wall shattered!");
+
+                spawnBurst(
+                    s,
+                    di.pos + glm::vec3(0,1,0),
+                    {0.55f,0.52f,0.48f,0.85f},
+                    28, 2, 2.8f
+                );
+
+                return;
+            } else {
+                startAnim(s, PlayerAnim::Swing, 0.46f, held);
+                pushToast(s, "Cracked wall - find the Iron Pickaxe!");
+                return;
+            }
         }
     }
 
