@@ -2,7 +2,8 @@ name: Build Bride of Frankenstein
 
 on:
   push:
-    branches: [ main ]
+    branches: [ '**' ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -106,3 +107,34 @@ jobs:
         with:
           name: frankenstein-windows
           path: frankenstein-windows.zip
+
+  release:
+    name: Publish release
+    needs: [ linux, windows ]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+          else
+            TAG="build-${GITHUB_REF_NAME//\//-}"
+            gh release delete "$TAG" --yes --cleanup-tag || true
+            gh release create "$TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "Build $GITHUB_REF_NAME" \
+              --notes "Commit $GITHUB_SHA" \
+              --prerelease
+            fi

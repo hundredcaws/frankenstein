@@ -80,15 +80,16 @@ private:
     bool uiInitialized = false;
     fk::QualityLevel quality = fk::QualityLevel::Ultra;
     VkFormat shadowDepthFormat = VK_FORMAT_D32_SFLOAT;
-    bool roomHasPuddle = false;
-    int lastPointShadowRoom = -1;
+    bool hasWaterVisible = false;
+    bool hasValidViewProj = false;
     bool lastPointShadowHasLamp = false;
     bool pointShadowStaticReady = false;
+    glm::vec3 lastPointShadowPos{0.0f};
     uint32_t pointShadowFaceCursor = 0;
 
+    glm::vec3 camFollowPos{-8.5f, 0.85f, 24.5f};
     float fpsSmooth = 60.0f;
 
-    // Smoothed Bride visual rig state (eliminates jerky snapping!)
     glm::vec3 rigHandPos{0.28f, 0.84f, 0.24f};
     float rigItemPitch = 0.95f;
     float rigItemRoll = -0.18f;
@@ -261,7 +262,7 @@ private:
 
     void gatherInput(fk::InputState& in);
     void buildSceneDraws(float dt);
-    void updateFrameUBO(uint32_t frameIdx);
+    void updateFrameUBO(uint32_t frameIdx, float dt);
     void recordCommandBuffer(VkCommandBuffer cmd, uint32_t frameIdx);
     void updateGameHUD();
 };

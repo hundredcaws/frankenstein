@@ -1,4 +1,5 @@
 #include "ProceduralMeshes.h"
+#include "SkeletonAnimData.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
@@ -191,59 +192,72 @@ void buildBrideDress(MeshData& m) {
 // TRUE CIRCULAR CUTAWAY TOWER WALL (open on South-East camera side so stairs shine!)
 void buildTowerWall(MeshData& m) {
     const float R = 5.45f;
-    const int segs = 18;
-    const float aStart = PI * 0.65f;  // South-West
-    const float aEnd   = PI * 2.15f;  // wraps through West, North, to East-South!
+    const int segs = 22;
+    const float aStart = PI * 0.65f;
+    const float aEnd   = PI * 2.15f;
     for (int i = 0; i < segs; ++i) {
         float t = (static_cast<float>(i) + 0.5f) / segs;
         float ang = aStart + t * (aEnd - aStart);
-        float cx = std::cos(ang) * R;
-        float cz = std::sin(ang) * R;
+        float cx = std::cos(ang) * R, cz = std::sin(ang) * R;
+        // Open West Upper Portal (ang ~= PI) at y = 2.0..5.2!
+        bool westExit = (std::abs(ang - PI) < 0.25f);
         glm::mat4 xf = glm::rotate(glm::translate(glm::mat4(1.0f), {cx, 0.0f, cz}), -ang, {0, 1, 0});
-        float segLen = (aEnd - aStart) * R / segs + 0.25f;
-        appendBox(m, {0, WALL_HEIGHT * 0.52f, 0}, {0.58f, WALL_HEIGHT * 1.15f, segLen}, {1.0f, 1.0f}, xf);
-        appendBox(m, {0, WALL_HEIGHT * 1.12f, 0}, {0.78f, 0.24f, segLen + 0.06f}, {1.0f, 0.5f}, xf);
-        if (i % 2 == 0) appendBox(m, {0, WALL_HEIGHT * 1.30f, 0}, {0.74f, 0.34f, segLen * 0.55f}, {0.5f, 0.5f}, xf); // battlements!
+        float segLen = (aEnd - aStart) * R / segs + 0.22f;
+        if (westExit) {
+            // Solid stone wall supporting y = 0..2.0 beneath the Upper Portal
+            appendBox(m, {0, 1.0f, 0}, {0.58f, 2.0f, segLen}, {1.0f, 0.6f}, xf);
+        } else {
+            appendBox(m, {0, 2.75f, 0}, {0.58f, 5.5f, segLen}, {1.0f, 1.4f}, xf);
+            appendBox(m, {0, 5.62f, 0}, {0.78f, 0.24f, segLen + 0.06f}, {1.0f, 0.5f}, xf);
+            if (i % 2 == 0) appendBox(m, {0, 5.90f, 0}, {0.74f, 0.36f, segLen * 0.55f}, {0.5f, 0.5f}, xf);
+        }
     }
-    // Low curved cutaway stone rim on the open camera side
     const float cStart = PI * 0.15f, cEnd = PI * 0.65f;
     const int cSegs = 6;
     for (int i = 0; i < cSegs; ++i) {
         float ang = cStart + ((static_cast<float>(i) + 0.5f) / cSegs) * (cEnd - cStart);
+        if (std::abs(ang - PI * 0.5f) < 0.24f) continue; // South entrance gap
         glm::mat4 xf = glm::rotate(glm::translate(glm::mat4(1.0f), {std::cos(ang) * R, 0.0f, std::sin(ang) * R}), -ang, {0, 1, 0});
         appendBox(m, {0, 0.26f, 0}, {0.56f, 0.52f, 1.75f}, {1.0f, 0.5f}, xf);
     }
 }
 
-// TRUE ROUND SPIRAL STAIRCASE wrapping around a massive central stone column!
 void buildSpiralStaircase(MeshData& m) {
-    // Central heavy cylindrical pillar
-    appendCylinder(m, {0.0f, -1.2f, 0.0f}, 1.02f, 0.90f, 5.2f, 18);
+    // Central heavy cylindrical pillar rising past the upper landing
+    appendCylinder(m, {0.0f, -1.2f, 0.0f}, 1.02f, 0.90f, 6.2f, 18);
     appendTorus(m, {0.0f, 0.12f, 0.0f}, 1.02f, 0.10f, 18, 8);
-    appendTorus(m, {0.0f, 3.85f, 0.0f}, 0.92f, 0.12f, 18, 8);
-    // Round tower floor slab underneath
+    appendTorus(m, {0.0f, 4.85f, 0.0f}, 0.92f, 0.12f, 18, 8);
     appendCylinder(m, {0.0f, -1.1f, 0.0f}, 5.6f, 5.6f, 1.1f, 28);
 
-    // 20 thick wedged stone steps spiraling counter-clockwise from South (+Z) -> East (+X) -> North (-Z) -> West (-X)!
-    const int steps = 20;
+    // 22 stone steps spiraling counter-clockwise from South-East (+0.38*PI) to North-West (-0.82*PI) -> y = 0.10..2.00m
+    const int steps = 22;
     for (int i = 0; i < steps; ++i) {
         float t = static_cast<float>(i) / static_cast<float>(steps - 1);
-        float ang = PI * 0.5f - t * (PI * 1.55f); // S (+90°) -> E (0°) -> N (-90°) -> W (-190°)
-        float topY = 0.10f + t * 1.95f;
-        float rMid = 2.65f;
+        float ang = PI * 0.38f - t * (PI * 1.20f);
+        float topY = 0.10f + t * 1.90f;
+        float rMid = 3.05f;
         glm::mat4 xf = glm::rotate(glm::translate(glm::mat4(1.0f), {std::cos(ang) * rMid, topY * 0.5f, std::sin(ang) * rMid}), -ang, {0, 1, 0});
-        appendBox(m, {0.0f, 0.0f, 0.0f}, {3.65f, topY, 0.92f}, {1.2f, 0.5f}, xf);
-        // Subtle outer balustrade post every 3rd step
-        if (i % 3 == 1) {
-            float rp = 4.25f;
-            appendCylinder(m, {std::cos(ang) * rp, topY, std::sin(ang) * rp}, 0.07f, 0.06f, 0.72f, 8);
-        }
+        appendBox(m, {0.0f, 0.0f, 0.0f}, {4.05f, topY, 0.92f}, {1.2f, 0.5f}, xf);
     }
-    // High West-North landing stone apron leading toward Sanctuary & Lightning Bridge
-    appendBox(m, {-2.9f, 0.95f, 0.0f}, {2.6f, 1.9f, 2.2f});
+
+    // Upper West Balcony Landing sector (ang -0.82*PI to -1.15*PI, top flush at y = 2.00m)
+    const int landSegs = 6;
+    for (int i = 0; i < landSegs; ++i) {
+        float t = (static_cast<float>(i) + 0.5f) / landSegs;
+        float ang = -PI * 0.82f - t * (PI * 0.33f);
+        float rMid = 3.08f;
+        glm::mat4 xf = glm::rotate(glm::translate(glm::mat4(1.0f), {std::cos(ang) * rMid, 1.00f, std::sin(ang) * rMid}), -ang, {0, 1, 0});
+        appendBox(m, {0.0f, 0.0f, 0.0f}, {4.20f, 2.00f, 1.05f}, {1.2f, 0.8f}, xf);
+    }
+    // Balcony stone retaining lip / balustrade along South drop edge (ang = -1.15*PI)
+    glm::mat4 railXF = glm::rotate(glm::translate(glm::mat4(1.0f), {std::cos(-PI * 1.15f) * 3.1f, 2.34f, std::sin(-PI * 1.15f) * 3.1f}), PI * 1.15f, {0, 1, 0});
+    appendBox(m, {0, 0, 0}, {4.1f, 0.68f, 0.28f}, {1, 0.5f}, railXF);
+
+    // West Upper Portal apron connecting seamlessly out through x = -5.45 to Lightning Bridge
+    appendBox(m, {-3.4f, 1.00f, 0.0f}, {4.2f, 2.00f, 2.45f});
 }
 
-} // namespace
+}
 
 ProceduralMeshSet generateProceduralMeshes() {
     ProceduralMeshSet set;
@@ -430,8 +444,7 @@ ProceduralMeshSet generateProceduralMeshes() {
             appendBranch(m, p2, p3, 0.029f, 0.026f, 8); appendBranch(m, p3, p4, 0.026f, 0.018f, 8);
         }
     }
-    // Sculpted 1931 Karloff Monster (dark wool coat, trousers, boots, flat-top hair, brows, eyes & scar)
-   // Articulated 1931 Karloff Monster (hips pivot = 0,0,0; head = -Z, feet = +Z, front = +Y)
+    // Articulated 1931 Karloff Monster (hips pivot = 0,0,0; head = -Z, feet = +Z, front = +Y)
     {
         MeshData& m = set.meshes[MESH_FRANKIE_BODY]; // Coat torso + pelvis + shoulder sockets
         appendSphere(m, {0.0f, 0.14f, 0.04f}, {0.24f, 0.14f, 0.14f}, 10, 12);
@@ -523,7 +536,7 @@ ProceduralMeshSet generateProceduralMeshes() {
     { MeshData& m = set.meshes[MESH_ORGAN_LUNGS];   appendSphere(m, {-0.10f,0.34f,0}, {0.09f,0.18f,0.10f}, 8, 10); appendSphere(m, {0.10f,0.34f,0}, {0.09f,0.18f,0.10f}, 8, 10); appendCylinder(m, {0,0.44f,0}, 0.035f, 0.035f, 0.16f, 6); }
     { MeshData& m = set.meshes[MESH_ORGAN_KIDNEYS]; appendSphere(m, {-0.10f,0.34f,0}, {0.08f,0.13f,0.07f}, 8, 10); appendSphere(m, {0.10f,0.36f,0}, {0.08f,0.13f,0.07f}, 8, 10); }
     { MeshData& m = set.meshes[MESH_ORGAN_LIVER];   appendSphere(m, {0.02f,0.34f,0}, {0.17f,0.11f,0.11f}, 8, 10); appendSphere(m, {-0.10f,0.38f,0.02f}, {0.10f,0.08f,0.09f}, 8, 10); }
-   {
+    {
         MeshData& m = set.meshes[MESH_KEY];
         appendTorus(m, {0,0,0}, 0.14f, 0.040f, 18, 8, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.24f,0.0f,0}), PI * 0.5f, {1,0,0}));
         appendCylinder(m, {0,0,0}, 0.060f, 0.060f, 0.08f, 10, true, glm::rotate(glm::translate(glm::mat4(1.0f), {-0.11f,0.0f,0}), -PI * 0.5f, {0,0,1}));
@@ -576,9 +589,24 @@ ProceduralMeshSet generateProceduralMeshes() {
     appendBox(set.meshes[MESH_DIORAMA_SKIRT], {0,-0.78f,0}, {ROOM_W + 0.95f, 1.04f, ROOM_D + 0.95f}, {4,1});
     {
         MeshData& m = set.meshes[MESH_DITCH];
-        appendBox(m, {0,0.025f,0}, {1.72f,0.03f,0.82f});
-        appendBox(m, {0,0.075f,0.50f}, {2.04f,0.15f,0.20f}); appendBox(m, {0,0.075f,-0.50f}, {2.04f,0.15f,0.20f});
-        appendBox(m, {0.96f,0.075f,0}, {0.20f,0.15f,1.18f}); appendBox(m, {-0.96f,0.075f,0}, {0.20f,0.15f,1.18f});
+        // Ciemne mokre dno rowu (góra na y = 0.025)
+        appendBox(m, {0, 0.0125f, 0}, {1.72f, 0.025f, 0.80f});
+        // Kamienne obrzeże bez nachodzących na siebie narożników (wysokość 0.15)
+        appendBox(m, {0, 0.075f,  0.50f}, {2.12f, 0.15f, 0.20f});
+        appendBox(m, {0, 0.075f, -0.50f}, {2.12f, 0.15f, 0.20f});
+        appendBox(m, { 0.96f, 0.075f, 0}, {0.20f, 0.15f, 0.80f});
+        appendBox(m, {-0.96f, 0.075f, 0}, {0.20f, 0.15f, 0.80f});
+    }
+    {
+        // Osobna tafla wody w rowie (y = 0.075 — zero Z-fightingu z dnem i podłogą)
+        // UV w zakresie [0.28..0.72] gwarantuje brak wycięcia narożników przez maskę kołową w shaderze
+        MeshData& m = set.meshes[MESH_DITCH_WATER];
+        const float hx = 0.865f, hz = 0.405f, y = 0.075f;
+        m.vertices.push_back({ {-hx, y,  hz}, {0,1,0}, {0.28f, 0.72f}, {1,0,0,1} });
+        m.vertices.push_back({ { hx, y,  hz}, {0,1,0}, {0.72f, 0.72f}, {1,0,0,1} });
+        m.vertices.push_back({ { hx, y, -hz}, {0,1,0}, {0.72f, 0.28f}, {1,0,0,1} });
+        m.vertices.push_back({ {-hx, y, -hz}, {0,1,0}, {0.28f, 0.28f}, {1,0,0,1} });
+        m.indices = { 0, 1, 2, 0, 2, 3 };
     }
     {
         MeshData& m = set.meshes[MESH_WALL_MOSS];
@@ -591,7 +619,7 @@ ProceduralMeshSet generateProceduralMeshes() {
         appendSphere(m, {0,0.02f,0}, {0.62f,0.045f,0.54f}, 6, 10); appendSphere(m, {0.48f,0.015f,0.28f}, {0.40f,0.035f,0.36f}, 6, 8); appendSphere(m, {-0.42f,0.015f,-0.22f}, {0.38f,0.035f,0.32f}, 6, 8);
     }
 
-    // NEW: Crumbling jumpable stone pillar over abyss (top cap flush at y=0.0!)
+    // Crumbling jumpable stone pillar over abyss (top cap flush at y=0.0!)
     {
         MeshData& m = set.meshes[MESH_CRUMBLE_PILLAR];
         appendCylinder(m, {0.0f, -2.2f, 0.0f}, 0.62f, 0.78f, 2.02f, 8);
@@ -599,15 +627,17 @@ ProceduralMeshSet generateProceduralMeshes() {
         appendTorus(m, {0.0f, -0.14f, 0.0f}, 0.88f, 0.06f, 12, 6);
     }
 
-    // NEW: Full-width dark abyss chasm strip (scaled per tunnel room)
+    // Full-width dark abyss chasm strip (scaled per tunnel room)
     {
         MeshData& m = set.meshes[MESH_ABYSS_GAP];
         appendBox(m, {0.0f, -0.95f, 0.0f}, {1.0f, 1.8f, 1.0f});
     }
 
-    // NEW: Circular Tower Wall & True Round Spiral Staircase!
+    // Circular Tower Wall & True Round Spiral Staircase!
     buildTowerWall(set.meshes[MESH_TOWER_WALL]);
     buildSpiralStaircase(set.meshes[MESH_SPIRAL_STAIRCASE]);
+
+    populateSkeletonMeshes(set);
 
     for (auto& mesh : set.meshes) finalizeTangents(mesh);
     return set;

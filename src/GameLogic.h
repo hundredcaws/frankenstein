@@ -14,6 +14,9 @@ struct InputState {
     bool interactPressed = false; bool jumpPressed = false; bool cyclePressed = false;
     bool startPressed = false; bool pausePressed = false; bool restartPressed = false;
     bool debugWarpPressed = false;
+    bool mapTogglePressed = false;
+    bool clickMoveActive = false;
+    glm::vec3 clickWorldPos{0.0f};
 };
 
 struct Particle {
@@ -22,37 +25,36 @@ struct Particle {
 };
 
 struct GameState {
-
     static constexpr int MAX_AUDIO_EVENTS = 16;
-AudioEvent audioEvents[MAX_AUDIO_EVENTS]{};
-int audioEventCount = 0;
-float coilHumLevel = 0.0f;
-float ghostThreatLevel = 0.0f;
+    AudioEvent audioEvents[MAX_AUDIO_EVENTS]{};
+    int audioEventCount = 0;
+    float coilHumLevel = 0.0f;
+    float ghostThreatLevel = 0.0f;
 
-void emitAudio(AudioEventType type, float intensity = 1.0f, float delay = 0.0f) {
-    if (audioEventCount < MAX_AUDIO_EVENTS) {
-        audioEvents[audioEventCount++] = { type, intensity, delay };
+    void emitAudio(AudioEventType type, float intensity = 1.0f, float delay = 0.0f) {
+        if (audioEventCount < MAX_AUDIO_EVENTS) {
+            audioEvents[audioEventCount++] = { type, intensity, delay };
+        }
     }
-}
 
     WorldData world;
     GamePhase phase = GamePhase::Title;
 
-    int currentRoom = WorldData::roomId(1, 5);
-    std::array<bool, ROOM_COUNT> visited{};
+    int currentZoneIdx = -1;
+    std::string currentZoneName = "Forecastle & Gatehouse";
+    ZoneType currentZoneType = ZoneType::Graveyard;
+    bool currentOutdoor = true;
+    bool currentDark = false;
+
     float roomBannerTimer = 0.0f;
     float roomTransitionFade = 0.0f;
-    int transitionState = 0;
-    int pendingRoomId = -1;
-    glm::vec3 pendingSpawnPos{0.0f};
-    Direction pendingEntryDir = Direction::South;
-    glm::vec2 roomSlideOffset{0.0f};
+    bool showAutomap = false;
 
     // Player, Spiral Stair Elevation & Platforming
-    glm::vec3 playerPos{0.0f, 0.0f, 1.8f};
-    glm::vec3 safeCheckpoint{0.0f, 0.0f, 1.8f};
-    float playerBaseY = 0.0f; // height on spiral tower stairs!
-    float playerYaw = 0.0f;
+    glm::vec3 playerPos{-8.5f, 0.0f, 24.5f};
+    glm::vec3 safeCheckpoint{-8.5f, 0.0f, 24.5f};
+    float playerBaseY = 0.0f;
+    float playerYaw = 3.14f;
     float playerWalkPhase = 0.0f;
     bool playerMoving = false;
     glm::vec3 playerVel{0.0f};
@@ -76,10 +78,14 @@ void emitAudio(AudioEventType type, float intensity = 1.0f, float delay = 0.0f) 
     int bashTargetIdx = -1;
     int digTargetPropIdx = -1;
 
-    // Tower Lab Finale Puzzle & Cutscene!
+    // Click-to-move destination
+    bool hasMoveTarget = false;
+    glm::vec3 moveTarget{0.0f};
+
+    // Tower Lab Finale Puzzle & Cutscene
     bool organsPlaced = false;
     bool fusePlaced = false;
-    std::array<int, 3> coilLevels = { 1, 1, 2 }; // Goal: { 2, 3, 1 }!
+    std::array<int, 3> coilLevels = { 1, 1, 2 }; // Goal: { 2, 3, 1 }
     bool puzzleSolved = false;
     float cameraZoomMul = 1.0f;
 
@@ -121,7 +127,6 @@ void emitAudio(AudioEventType type, float intensity = 1.0f, float delay = 0.0f) 
     std::vector<Particle> particles;
     std::vector<ParticleVertex> particleGPUVerts;
     std::vector<LightningVertex> lightningVerts;
-    float sparkArcTimer = 0.0f;
     uint32_t rngState = 0xC0FFEE17u;
 };
 
@@ -136,21 +141,19 @@ public:
     void addItem(GameState& s, ItemType item);
     bool consumeItem(GameState& s, ItemType item);
     ItemType activeHeldItem(const GameState& s) const;
-    const RoomData& activeRoom(const GameState& s) const;
     static constexpr std::array<int, 3> puzzleTarget() { return { 2, 3, 1 }; }
 
 private:
     float randFloat(GameState& s);
     void startAnim(GameState& s, PlayerAnim anim, float duration, ItemType item);
-    void beginRoomTransition(GameState& s, int targetRoom, Direction entryFromDoor);
-    void enterRoom(GameState& s, int roomId, glm::vec3 spawnPos);
+    void spawnWorldEntities(GameState& s);
+    void updateZoneTracking(GameState& s);
     void updateMovement(GameState& s, const InputState& in, float dt);
     void updateCrumblePillars(GameState& s, float dt);
     void updateAutoPickup(GameState& s);
     void updateActionAnim(GameState& s, float dt);
     void resolveCollisions(GameState& s, glm::vec3& pos, float radius, bool airborne);
     bool isOverAbyss(const GameState& s, const glm::vec3& pos, bool& onSafePillar);
-    float spiralStairHeight(const RoomData& r, const glm::vec3& pos) const;
     void updatePrompt(GameState& s);
     void updateObjective(GameState& s);
     void handleInteract(GameState& s);
